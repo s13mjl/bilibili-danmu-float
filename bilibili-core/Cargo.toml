@@ -1,0 +1,16 @@
+[package]
+name = "bilibili-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "哔哩哔哩弹幕协议 / WBI 签名 / 房间信息 / Edge CDP 登录"
+
+[dependencies]
+serde_json.workspace = true
+regex.workspace = true
+md-5.workspace = true
+flate2.workspace = true
+brotli.workspace = true
+ureq.workspace = true
+tungstenite.workspace = true

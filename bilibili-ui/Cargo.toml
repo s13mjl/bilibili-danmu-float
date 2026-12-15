@@ -1,0 +1,10 @@
+[package]
+name = "bilibili-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Win32 GDI 自绘 UI 组件（分层窗口、圆角、文本、托盘）"
+
+[dependencies]
+windows.workspace = true

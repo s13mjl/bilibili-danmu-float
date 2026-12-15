@@ -1,0 +1,16 @@
+[package]
+name = "bilibili-danmu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "哔哩哔哩直播间弹幕悬浮窗（Win32 GDI 自绘）"
+
+[[bin]]
+name = "bilibili-danmu"
+path = "src/main.rs"
+
+[dependencies]
+bilibili-core = { path = "../bilibili-core" }
+bilibili-ui = { path = "../bilibili-ui" }
+windows.workspace = true

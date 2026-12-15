@@ -1,0 +1,17 @@
+# Rust 构建产物
+target/
+**/target/
+*.pdb
+
+# 运行时日志
+*.log
+
+# 本地备份 / 截图
+*.bak.*
+_*.png
+_*_titles.txt
+
+# 工具与编辑器
+.workbuddy/
+.vscode/
+.idea/
