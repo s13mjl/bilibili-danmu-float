@@ -17,10 +17,8 @@ use bilibili_ui::window::{
     ask_question, request_redraw, show_message, Delegate, InputContext, MessageBoxKind,
     MouseAction, PaintContext,
 };
-use std::sync::Mutex;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_RETURN;
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 /// 输入框高度。
 const INPUT_HEIGHT: i32 = 40;
@@ -30,12 +28,6 @@ const INPUT_BORDER: i32 = 2;
 const INPUT_PADDING: i32 = 10;
 /// 定时器：插入光标闪烁。
 const TIMER_CARET: usize = 1;
-
-/// 后台线程取回房间信息后投递的消息。
-const WM_ROOM_INFO: u32 = WM_APP + 3;
-
-/// 后台线程取回的房间信息：(房间号, 标题, 开播状态)。
-static PENDING_ROOM: Mutex<Option<(String, String, i64)>> = Mutex::new(None);
 
 /// 直播间输入对话框。
 pub struct RoomDelegate {
@@ -48,6 +40,8 @@ pub struct RoomDelegate {
     hover: Option<&'static str>,
     pressed: Option<&'static str>,
     loading: bool,
+    /// 后台取房间信息的结果通道（跟着对话框走，窗口关掉结果自然作废）。
+    pending: Option<std::sync::mpsc::Receiver<(String, String, i64)>>,
     /// 每个字符的像素宽度（绘制时缓存，鼠标定位用）。
     char_widths: Vec<i32>,
     /// 文本起点横坐标。
@@ -66,6 +60,7 @@ impl RoomDelegate {
             hover: None,
             pressed: None,
             loading: false,
+            pending: None,
             char_widths: Vec::new(),
             text_x: 0,
         }
@@ -98,8 +93,8 @@ impl RoomDelegate {
         self.loading = true;
         self.redraw();
 
-        // HWND 不是 Send，用整数传过去
-        let hwnd_value = self.hwnd.map(|h| h.0 as usize).unwrap_or(0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pending = Some(rx);
         std::thread::spawn(move || {
             let info = get_room_info(&room_id);
             let room_id = if info.room_id.is_empty() {
@@ -107,20 +102,8 @@ impl RoomDelegate {
             } else {
                 info.room_id
             };
-            {
-                let mut guard = PENDING_ROOM.lock().unwrap();
-                *guard = Some((room_id, info.title, info.live_status));
-            }
-            if hwnd_value != 0 {
-                unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(hwnd_value as *mut core::ffi::c_void)),
-                        WM_ROOM_INFO,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
-                }
-            }
+            // 窗口已关闭时接收端已被丢弃，发送失败直接忽略，不会串到别的对话框
+            let _ = tx.send((room_id, info.title, info.live_status));
         });
     }
 
@@ -371,8 +354,9 @@ impl Delegate for RoomDelegate {
         self.redraw();
 
         // 后台取到了房间信息
-        let pending = { PENDING_ROOM.lock().unwrap().take() };
+        let pending = self.pending.as_ref().and_then(|rx| rx.try_recv().ok());
         if let Some((room_id, title, live_status)) = pending {
+            self.pending = None;
             self.loading = false;
             let room_id = if room_id.is_empty() {
                 self.input.text().trim().to_string()
@@ -454,6 +438,23 @@ mod cursor_tests {
             );
             GetCursor().0 as usize
         }
+    }
+
+    #[test]
+    fn stale_room_result_is_not_reused_by_new_dialog() {
+        let mut old = RoomDelegate::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        old.pending = Some(rx);
+
+        tx.send(("111".to_string(), "旧房间".to_string(), 1)).unwrap();
+        // 模拟加载中关掉对话框：旧委托被销毁，未消费的结果随接收端一起丢弃
+        drop(old);
+
+        let mut fresh = RoomDelegate::new();
+        assert!(fresh.pending.is_none());
+        fresh.timer();
+        assert!(fresh.pending.is_none());
+        assert!(!fresh.loading);
     }
 
     fn cursor_id(which: windows::core::PCWSTR) -> usize {

@@ -17,7 +17,7 @@ use bilibili_ui::window::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// 对话框高度（三个按钮一直都在，所以是固定值）。
 pub fn dialog_height() -> i32 {
@@ -30,8 +30,6 @@ enum LoginMsg {
     Success(String),
     Failed(String),
 }
-
-static MESSAGES: Mutex<Option<Receiver<LoginMsg>>> = Mutex::new(None);
 
 /// 按钮种类。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,8 +61,10 @@ pub struct LoginDelegate {
     close_rect: (i32, i32, i32, i32),
     hwnd: Option<windows::Win32::Foundation::HWND>,
     running: bool,
-    /// Edge 登录线程的取消标志（点了「取消」就置位）。
+    /// Edge 登录线程的取消标志（点了「取消」、关闭窗口、窗口被销毁都会置位）。
     cancel: Arc<AtomicBool>,
+    /// 本次登录线程的消息接收端（跟着对话框走，不再用全局静态通道）。
+    messages: Option<Receiver<LoginMsg>>,
     hover: Option<Button>,
     pressed: Option<Button>,
 }
@@ -93,6 +93,7 @@ impl LoginDelegate {
             hwnd: None,
             running: false,
             cancel: Arc::new(AtomicBool::new(false)),
+            messages: None,
             hover: None,
             pressed: None,
         }
@@ -141,10 +142,7 @@ impl LoginDelegate {
         self.set_status("正在启动 Edge，请稍候...", theme::PINK);
 
         let (tx, rx): (Sender<LoginMsg>, Receiver<LoginMsg>) = channel();
-        {
-            let mut guard = MESSAGES.lock().unwrap();
-            *guard = Some(rx);
-        }
+        self.messages = Some(rx);
 
         let cancel = self.cancel.clone();
         std::thread::spawn(move || {
@@ -176,28 +174,33 @@ impl LoginDelegate {
     }
 
     fn pump_messages(&mut self) {
-        let guard = MESSAGES.lock().unwrap();
-        let rx = match guard.as_ref() {
-            Some(rx) => rx,
-            None => return,
-        };
-        while let Ok(msg) = rx.try_recv() {
+        let mut incoming = Vec::new();
+        if let Some(rx) = &self.messages {
+            while let Ok(msg) = rx.try_recv() {
+                incoming.push(msg);
+            }
+        }
+        for msg in incoming {
             match msg {
                 LoginMsg::Status(text) => {
                     self.set_status(&text, theme::PINK);
                 }
                 LoginMsg::Success(cookie) => {
                     self.running = false;
+                    self.messages = None;
                     // 存下来，下次启动可以直接用，不用再开浏览器扫码
                     if let Err(err) = cookie_store::save_cookie(&cookie) {
-                        eprintln!("[dbg] 保存 cookie 失败: {}", err);
+                        self.set_status(&format!("保存 cookie 失败: {}", err), theme::CLOSE_HOVER);
+                        return;
                     }
                     self.has_cookie = true;
+                    self.cookie_usable = true;
                     app::with_app(|state| state.cookie = cookie);
                     app::show_room_input();
                 }
                 LoginMsg::Failed(err) => {
                     self.running = false;
+                    self.messages = None;
                     if err.contains("已取消") {
                         self.set_status("已取消登录", theme::MUTED);
                     } else {
@@ -206,6 +209,13 @@ impl LoginDelegate {
                 }
             }
         }
+    }
+}
+
+impl Drop for LoginDelegate {
+    fn drop(&mut self) {
+        // 窗口被销毁（关闭按钮 / 被别的对话框替换 / 程序退出）时取消后台 Edge 登录线程
+        self.cancel.store(true, Ordering::SeqCst);
     }
 }
 
@@ -383,6 +393,7 @@ impl Delegate for LoginDelegate {
 
     fn mouse_down(&mut self, x: i32, y: i32, _ctx: &InputContext) -> MouseAction {
         if hit(self.close_rect, x, y) {
+            self.cancel.store(true, Ordering::SeqCst);
             if let Some(hwnd) = self.hwnd {
                 unsafe {
                     let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
@@ -469,6 +480,8 @@ impl Delegate for LoginDelegate {
     }
 
     fn closing(&mut self) -> bool {
+        // 关闭窗口时同时取消后台 Edge 登录线程
+        self.cancel.store(true, Ordering::SeqCst);
         true
     }
 }
@@ -667,6 +680,22 @@ mod tests {
 
         let path = std::env::temp_dir().join("login-waiting.bmp");
         dump_bmp(&canvas, path.to_str().unwrap());
+    }
+
+    #[test]
+    fn closing_login_dialog_cancels_edge_thread() {
+        let mut delegate = LoginDelegate::new();
+        let flag = delegate.cancel.clone();
+        let _ = delegate.closing();
+        assert!(flag.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn dropping_login_delegate_cancels_edge_thread() {
+        let delegate = LoginDelegate::new();
+        let flag = delegate.cancel.clone();
+        drop(delegate);
+        assert!(flag.load(Ordering::SeqCst));
     }
 
     #[test]

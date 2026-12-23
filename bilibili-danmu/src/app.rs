@@ -101,6 +101,44 @@ pub fn run() {
     run_message_loop();
 }
 
+/// 对话框种类（用来收口各入口的窗口清理）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DialogKind {
+    Login,
+    ManualCookie,
+    RoomInput,
+}
+
+/// 取出并销毁当前所有对话框，再把新窗口放进指定槽位。
+///
+/// 所有 `show_*` 都走这里，避免「先建新、后忘删旧」导致叠窗。
+fn install_dialog(kind: DialogKind, window: Window) {
+    let old = with_app(|app| {
+        let login = app.login.take();
+        let manual = app.manual_cookie.take();
+        let room = app.room_input.take();
+        match kind {
+            DialogKind::Login => app.login = Some(window),
+            DialogKind::ManualCookie => app.manual_cookie = Some(window),
+            DialogKind::RoomInput => app.room_input = Some(window),
+        }
+        (login, manual, room)
+    });
+    destroy_dialogs(old);
+}
+
+fn destroy_dialogs(dialogs: (Option<Window>, Option<Window>, Option<Window>)) {
+    if let Some(window) = dialogs.0 {
+        window.destroy();
+    }
+    if let Some(window) = dialogs.1 {
+        window.destroy();
+    }
+    if let Some(window) = dialogs.2 {
+        window.destroy();
+    }
+}
+
 /// 打开扫码登录对话框。
 pub fn show_login() {
     // 三个按钮一直都在（没有存过 cookie 时「使用已存放的 cookie 登录」置灰），
@@ -127,7 +165,7 @@ pub fn show_login() {
     );
 
     if let Some(window) = window {
-        with_app(|app| app.login = Some(window));
+        install_dialog(DialogKind::Login, window);
     }
 }
 /// 打开「手动输入 Cookie」对话框。
@@ -154,13 +192,7 @@ pub fn show_manual_cookie() {
     );
 
     if let Some(window) = window {
-        with_app(|app| {
-            // 手动输入框取代登录框
-            if let Some(login) = app.login.take() {
-                login.destroy();
-            }
-            app.manual_cookie = Some(window);
-        });
+        install_dialog(DialogKind::ManualCookie, window);
     }
 }
 
@@ -186,15 +218,7 @@ pub fn show_room_input() {
     );
 
     if let Some(window) = window {
-        with_app(|app| {
-            if let Some(login) = app.login.take() {
-                login.destroy();
-            }
-            if let Some(manual) = app.manual_cookie.take() {
-                manual.destroy();
-            }
-            app.room_input = Some(window);
-        });
+        install_dialog(DialogKind::RoomInput, window);
     }
 }
 
@@ -234,11 +258,15 @@ pub fn show_float_window(room_id: &str, title: &str, demo: bool) {
     match window {
         Some(window) => {
             // 先换上新窗口 / 新连接，再把旧的收尾（借用区外销毁）
-            let (old_float, old_client, old_room) = with_app(|app| {
+            let (old_float, old_client, old_dialogs) = with_app(|app| {
                 let old_float = app.float.replace(window);
                 let old_client = app.client.replace(client);
-                let old_room = app.room_input.take();
-                (old_float, old_client, old_room)
+                let old_dialogs = (
+                    app.login.take(),
+                    app.manual_cookie.take(),
+                    app.room_input.take(),
+                );
+                (old_float, old_client, old_dialogs)
             });
             if let Some(old) = old_float {
                 old.destroy();
@@ -246,9 +274,7 @@ pub fn show_float_window(room_id: &str, title: &str, demo: bool) {
             if let Some(mut old_client) = old_client {
                 old_client.stop();
             }
-            if let Some(room_input) = old_room {
-                room_input.destroy();
-            }
+            destroy_dialogs(old_dialogs);
         }
         None => {
             client.stop();
