@@ -199,10 +199,7 @@ fn run_loop(
                 .unwrap_or(443);
             let ws_url = format!("wss://{}:{}/sub", host, wss_port);
 
-            emit(
-                &events,
-                DanmuEvent::Status(format!("连接 {}...", host)),
-            );
+            emit(&events, DanmuEvent::Status(format!("连接 {}...", host)));
 
             match connect_and_receive(&ws_url, &room_id, uid, &token, &cookie, &running, &events) {
                 Ok(()) => {
@@ -288,7 +285,10 @@ fn connect_and_receive(
     {
         let headers = request.headers_mut();
         headers.insert(USER_AGENT, HeaderValue::from_static(api::UA_CHROME));
-        headers.insert(ORIGIN, HeaderValue::from_static("https://live.bilibili.com"));
+        headers.insert(
+            ORIGIN,
+            HeaderValue::from_static("https://live.bilibili.com"),
+        );
         if !cookie.is_empty() {
             if let Ok(value) = HeaderValue::from_str(cookie) {
                 headers.insert("Cookie", value);
@@ -296,8 +296,8 @@ fn connect_and_receive(
         }
     }
 
-    let (socket, _response) = connect_with_config(request, None, 3)
-        .map_err(|_| ConnectError::Network)?;
+    let (socket, _response) =
+        connect_with_config(request, None, 3).map_err(|_| ConnectError::Network)?;
 
     // 设置读超时，以便定期发送心跳并检查停止标志
     set_read_timeout(&socket, Duration::from_secs(1));
@@ -348,8 +348,8 @@ fn connect_and_receive(
 
             for (op, body) in parse_packet(&data) {
                 if op == protocol::OP_AUTH_RESPONSE {
-                    let resp: Value = serde_json::from_slice(&body)
-                        .map_err(|_| ConnectError::Network)?;
+                    let resp: Value =
+                        serde_json::from_slice(&body).map_err(|_| ConnectError::Network)?;
                     if resp.get("code").and_then(Value::as_i64) == Some(0) {
                         authenticated = true;
                         break;
@@ -400,7 +400,10 @@ fn connect_and_receive(
 
         if Instant::now() >= next_heartbeat {
             let mut guard = socket.lock().unwrap();
-            if guard.send(Message::Binary(heartbeat_packet.clone().into())).is_err() {
+            if guard
+                .send(Message::Binary(heartbeat_packet.clone().into()))
+                .is_err()
+            {
                 break;
             }
             drop(guard);
@@ -443,7 +446,8 @@ fn set_read_timeout(socket: &TungsteniteSocket, timeout: Duration) {
 }
 
 /// tungstenite 的阻塞式客户端 socket 类型。
-type TungsteniteSocket = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>;
+type TungsteniteSocket =
+    tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>;
 
 /// 可被停止标志打断的 sleep。
 fn sleep_interruptible(running: &Arc<AtomicBool>, duration: Duration) {

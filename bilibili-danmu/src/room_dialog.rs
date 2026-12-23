@@ -217,7 +217,11 @@ impl Delegate for RoomDelegate {
 
         // 确认按钮（悬停 / 按下都有反馈）
         let button_spec = FontSpec::new(14, true, theme::FONT_FAMILY);
-        let label = if self.loading { "加载中..." } else { "打开弹幕悬浮窗" };
+        let label = if self.loading {
+            "加载中..."
+        } else {
+            "打开弹幕悬浮窗"
+        };
         let (text_width, text_height) = ctx.text.measure(label, &button_spec);
         let button_width = text_width + 60;
         let button_x = content_x + content_width - button_width;
@@ -264,7 +268,9 @@ impl Delegate for RoomDelegate {
     fn mouse_down(&mut self, x: i32, y: i32, _ctx: &InputContext) -> MouseAction {
         // 点在输入框里：定位光标并开始拖动选择
         if hit(self.input_rect, x, y) {
-            let index = self.input.index_at_x_with(&self.char_widths, x - self.text_x);
+            let index = self
+                .input
+                .index_at_x_with(&self.char_widths, x - self.text_x);
             self.input.press_at(index);
             self.redraw();
             return MouseAction::None;
@@ -289,7 +295,9 @@ impl Delegate for RoomDelegate {
 
     fn mouse_up(&mut self, x: i32, y: i32) {
         if self.input.is_dragging() {
-            let index = self.input.index_at_x_with(&self.char_widths, x - self.text_x);
+            let index = self
+                .input
+                .index_at_x_with(&self.char_widths, x - self.text_x);
             self.input.drag_to(index);
             self.input.release();
             self.redraw();
@@ -306,7 +314,9 @@ impl Delegate for RoomDelegate {
     fn mouse_move(&mut self, x: i32, y: i32) {
         // 正在拖动选择
         if self.input.is_dragging() {
-            let index = self.input.index_at_x_with(&self.char_widths, x - self.text_x);
+            let index = self
+                .input
+                .index_at_x_with(&self.char_widths, x - self.text_x);
             self.input.drag_to(index);
             self.redraw();
             return;
@@ -383,16 +393,9 @@ impl Delegate for RoomDelegate {
 }
 
 /// 画关闭按钮（各页面统一：悬停时红底白叉）。
-fn draw_cross(
-    ctx: &mut PaintContext,
-    x: i32,
-    y: i32,
-    size: i32,
-    hovered: bool,
-) {
+fn draw_cross(ctx: &mut PaintContext, x: i32, y: i32, size: i32, hovered: bool) {
     bilibili_ui::buttons::draw_close_button(ctx.canvas, x, y, size, hovered);
 }
-
 
 #[cfg(test)]
 mod cursor_tests {
@@ -400,7 +403,7 @@ mod cursor_tests {
     use bilibili_ui::window::Window;
     use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursor, GetCursorPos, LoadCursorW, SendMessageW, WM_SETCURSOR, IDC_ARROW, IDC_IBEAM,
+        GetCursor, GetCursorPos, LoadCursorW, SendMessageW, IDC_ARROW, IDC_IBEAM, WM_SETCURSOR,
     };
 
     /// 造一个隐藏窗口，让**真实鼠标**正好落在客户区的 (cx, cy) 上，发一条
@@ -446,7 +449,8 @@ mod cursor_tests {
         let (tx, rx) = std::sync::mpsc::channel();
         old.pending = Some(rx);
 
-        tx.send(("111".to_string(), "旧房间".to_string(), 1)).unwrap();
+        tx.send(("111".to_string(), "旧房间".to_string(), 1))
+            .unwrap();
         // 模拟加载中关掉对话框：旧委托被销毁，未消费的结果随接收端一起丢弃
         drop(old);
 
@@ -463,6 +467,9 @@ mod cursor_tests {
 
     #[test]
     fn room_input_box_uses_ibeam_cursor() {
+        let _desktop_guard = bilibili_ui::window::DESKTOP_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let ibeam = cursor_id(IDC_IBEAM);
         let arrow = cursor_id(IDC_ARROW);
 

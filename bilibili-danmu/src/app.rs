@@ -8,6 +8,7 @@ use bilibili_core::danmu_client::DanmuClient;
 use bilibili_ui::window::{run_message_loop, Window};
 
 /// 全局应用状态。
+#[derive(Default)]
 pub struct AppState {
     /// 登录得到的 cookie。
     pub cookie: String,
@@ -23,22 +24,9 @@ pub struct AppState {
     pub client: Option<DanmuClient>,
 }
 
-impl Default for AppState {
-    fn default() -> Self {
-        AppState {
-            cookie: String::new(),
-            float: None,
-            login: None,
-            manual_cookie: None,
-            room_input: None,
-            client: None,
-        }
-    }
-}
-
 thread_local! {
     /// 全局应用状态（只在 UI 线程访问）。
-    static APP: std::cell::RefCell<Option<AppState>> = std::cell::RefCell::new(None);
+    static APP: std::cell::RefCell<Option<AppState>> = const { std::cell::RefCell::new(None) };
 }
 
 /// 访问全局状态。
@@ -203,10 +191,7 @@ pub fn show_login() {
 }
 /// 打开「手动输入 Cookie」对话框。
 pub fn show_manual_cookie() {
-    let (x, y) = center_position(
-        crate::manual_cookie::WIDTH,
-        crate::manual_cookie::HEIGHT,
-    );
+    let (x, y) = center_position(crate::manual_cookie::WIDTH, crate::manual_cookie::HEIGHT);
     let window = Window::new(
         Box::new(ManualCookieDelegate::new()),
         bilibili_ui::window::WindowOptions {
@@ -280,9 +265,7 @@ pub fn show_float_window(room_id: &str, title: &str, demo: bool) {
     let (x, y) = config
         .window
         .as_ref()
-        .and_then(|w| {
-            bilibili_ui::window::restore_rect_if_visible(w.x, w.y, logical_w, logical_h)
-        })
+        .and_then(|w| bilibili_ui::window::restore_rect_if_visible(w.x, w.y, logical_w, logical_h))
         .map(|(x, y, _, _)| (x, y))
         .unwrap_or_else(|| center_position(logical_w, logical_h));
 
@@ -292,12 +275,7 @@ pub fn show_float_window(room_id: &str, title: &str, demo: bool) {
     let mut client = DanmuClient::new(room_id, &cookie, tx);
     client.start();
 
-    let mut delegate = FloatDelegate::new(
-        room_id.to_string(),
-        title.to_string(),
-        demo,
-        rx,
-    );
+    let mut delegate = FloatDelegate::new(room_id.to_string(), title.to_string(), demo, rx);
     delegate.apply_config(&config);
 
     // 新窗口创建时要注册全局热键；先把旧窗口占用的热键注销掉

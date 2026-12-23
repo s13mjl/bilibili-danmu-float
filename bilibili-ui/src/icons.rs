@@ -4,8 +4,8 @@ use crate::canvas::{Canvas, Color};
 use crate::text::TextRenderer;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Gdi::{
-    CreateBitmap, CreateDIBSection, DeleteObject, HGDIOBJ, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    DIB_RGB_COLORS,
+    CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DIB_RGB_COLORS, HGDIOBJ,
 };
 use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HICON, ICONINFO};
 
@@ -27,7 +27,11 @@ pub fn app_icon(size: i32) -> Option<windows::Win32::UI::WindowsAndMessaging::HI
         64 => &LARGE,
         _ => &MEDIUM,
     };
-    let raw = *cell.get_or_init(|| create_app_icon(size, "B").map(|i| i.0 as usize).unwrap_or(0));
+    let raw = *cell.get_or_init(|| {
+        create_app_icon(size, "B")
+            .map(|i| i.0 as usize)
+            .unwrap_or(0)
+    });
     if raw == 0 {
         None
     } else {

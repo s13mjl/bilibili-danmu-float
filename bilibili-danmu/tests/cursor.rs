@@ -14,7 +14,7 @@ use bilibili_ui::window::{Delegate, ResizeDirection, Window, WindowOptions};
 use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursor, GetCursorPos, LoadCursorW, SendMessageW, IDC_ARROW, IDC_IBEAM, IDC_SIZENESW,
-    IDC_SIZENWSE, IDC_SIZENS, IDC_SIZEWE, WM_SETCURSOR,
+    IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, WM_SETCURSOR,
 };
 
 /// 测试用委托：输入框区域报 I 形，自己划一块缩放区。
@@ -89,18 +89,27 @@ fn probe_delegate() -> Box<dyn Delegate> {
 
 #[test]
 fn ibeam_over_the_text_input() {
+    let _guard = bilibili_ui::window::DESKTOP_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let got = cursor_at_client(200, 140, probe_delegate());
     assert_eq!(got, cursor_id(IDC_IBEAM), "输入框上应该是 I 形光标");
 }
 
 #[test]
 fn arrow_over_the_plain_area() {
+    let _guard = bilibili_ui::window::DESKTOP_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let got = cursor_at_client(200, 90, probe_delegate());
     assert_eq!(got, cursor_id(IDC_ARROW), "普通区域应该是箭头");
 }
 
 #[test]
 fn resize_arrow_over_the_grip() {
+    let _guard = bilibili_ui::window::DESKTOP_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let got = cursor_at_client(470, 330, probe_delegate());
     assert_eq!(got, cursor_id(IDC_SIZENWSE), "手柄上应该是对角缩放光标");
 }

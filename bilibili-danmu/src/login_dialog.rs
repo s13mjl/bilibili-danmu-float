@@ -12,9 +12,7 @@ use bilibili_core::edge_login::login_via_edge;
 use bilibili_ui::canvas::Color;
 use bilibili_ui::text::FontSpec;
 use bilibili_ui::theme;
-use bilibili_ui::window::{
-    request_redraw, Delegate, InputContext, MouseAction, PaintContext,
-};
+use bilibili_ui::window::{request_redraw, Delegate, InputContext, MouseAction, PaintContext};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -294,8 +292,14 @@ impl Delegate for LoginDelegate {
         let height = ctx.height;
 
         // 外层容器（圆角 + 边框）
-        ctx.canvas
-            .fill_round_rect(10.0, 10.0, (width - 20) as f32, (height - 20) as f32, 12.0, theme::CONTAINER);
+        ctx.canvas.fill_round_rect(
+            10.0,
+            10.0,
+            (width - 20) as f32,
+            (height - 20) as f32,
+            12.0,
+            theme::CONTAINER,
+        );
         ctx.canvas.stroke_round_rect(
             10.0,
             10.0,
@@ -311,7 +315,14 @@ impl Delegate for LoginDelegate {
 
         // 标题 + 应用名
         let title_spec = FontSpec::new(16, true, theme::FONT_FAMILY);
-        ctx.text.draw(ctx.canvas, content_x, 36, "B站账号登录", &title_spec, theme::PINK);
+        ctx.text.draw(
+            ctx.canvas,
+            content_x,
+            36,
+            "B站账号登录",
+            &title_spec,
+            theme::PINK,
+        );
         ctx.text.draw(
             ctx.canvas,
             content_x,
@@ -595,6 +606,7 @@ fn measure_button(
 }
 
 /// 画一个按钮。
+#[allow(clippy::too_many_arguments)]
 fn draw_button(
     ctx: &mut PaintContext,
     rect: (i32, i32, i32, i32),
@@ -718,9 +730,7 @@ mod tests {
                 bmp.push(pixels[i + 1]);
                 bmp.push(pixels[i + 2]);
             }
-            for _ in 0..pad {
-                bmp.push(0);
-            }
+            bmp.resize(bmp.len() + pad, 0);
         }
         let _ = std::fs::write(path, bmp);
     }

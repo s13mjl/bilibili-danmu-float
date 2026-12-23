@@ -60,8 +60,8 @@ fn dib_blob(pixels: &[u8], width: i32, height: i32) -> Vec<u8> {
     let mut blob: Vec<u8> = Vec::new();
     // BITMAPINFOHEADER
     blob.extend_from_slice(&40u32.to_le_bytes()); // biSize
-    blob.extend_from_slice(&(width as i32).to_le_bytes()); // biWidth
-    blob.extend_from_slice(&((height * 2) as i32).to_le_bytes()); // biHeight（XOR + AND）
+    blob.extend_from_slice(&width.to_le_bytes()); // biWidth
+    blob.extend_from_slice(&(height * 2).to_le_bytes()); // biHeight（XOR + AND）
     blob.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
     blob.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
     blob.extend_from_slice(&0u32.to_le_bytes()); // biCompression = BI_RGB
@@ -83,7 +83,7 @@ fn dib_blob(pixels: &[u8], width: i32, height: i32) -> Vec<u8> {
     }
 
     // AND 掩码：1bpp，每行按 4 字节对齐，位为 1 表示透明
-    let mask_stride = (w + 31) / 32 * 4;
+    let mask_stride = w.div_ceil(32) * 4;
     let mut mask = vec![0u8; mask_stride * h];
     for y in 0..h {
         for x in 0..w {

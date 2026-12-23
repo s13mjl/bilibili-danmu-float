@@ -90,7 +90,10 @@ target\release\bilibili-danmu.exe --room 123456 --demo
 ## 开发
 
 ```bat
-cargo test                    :: 单元测试（bilibili-ui / bilibili-danmu）
+cargo test                    :: 单元测试（bilibili-core / bilibili-ui / bilibili-danmu）
 cargo test --release -p bilibili-danmu --bins paint_cost -- --ignored --nocapture   :: 单帧绘制耗时探针
 cargo build --release         :: 产出 target\release\bilibili-danmu.exe
 ```
+
+> 依赖真实鼠标位置 / 全局光标 / 本机 Edge 的测试已在测试内做串行化与缺省跳过；
+> 桌面相关集成测试（如 `bilibili-ui` 的 `dragging`）需要在本机真实桌面会话中运行。

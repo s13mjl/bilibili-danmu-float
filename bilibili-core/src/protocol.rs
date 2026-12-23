@@ -384,14 +384,16 @@ mod tests {
 
     #[test]
     fn parses_suffixed_danmu_cmd() {
-        let parsed = parse_danmu_message(SAMPLE_DANMU_SUFFIX.as_bytes()).expect("带后缀的弹幕应能解析");
+        let parsed =
+            parse_danmu_message(SAMPLE_DANMU_SUFFIX.as_bytes()).expect("带后缀的弹幕应能解析");
         assert_eq!(parsed.username, "观众乙");
         assert_eq!(parsed.text, "带后缀的弹幕");
     }
 
     #[test]
     fn emoji_danmu_with_empty_text_is_not_dropped() {
-        let parsed = parse_danmu_message(SAMPLE_EMOJI_DANMU.as_bytes()).expect("表情弹幕不应被丢弃");
+        let parsed =
+            parse_danmu_message(SAMPLE_EMOJI_DANMU.as_bytes()).expect("表情弹幕不应被丢弃");
         assert_eq!(parsed.username, "观众丙");
         assert_eq!(parsed.text, "[表情]");
     }

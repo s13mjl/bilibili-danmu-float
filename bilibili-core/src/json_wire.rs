@@ -63,13 +63,19 @@ fn format_number(n: &serde_json::Number) -> String {
 /// 两位；否则用普通十进制并保证至少一位小数。
 pub fn float_repr(value: f64) -> String {
     if value.is_nan() {
-        return "NaN".to_string();
+        // JSON 没有 NaN 字面量，按合法 JSON 输出 null
+        return "null".to_string();
     }
     if value.is_infinite() {
-        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
+        return "null".to_string();
     }
     if value == 0.0 {
-        return if value.is_sign_negative() { "-0.0" } else { "0.0" }.to_string();
+        return if value.is_sign_negative() {
+            "-0.0"
+        } else {
+            "0.0"
+        }
+        .to_string();
     }
 
     let scientific = format!("{:e}", value);
@@ -151,5 +157,16 @@ mod tests {
     #[test]
     fn escapes_non_ascii() {
         assert_eq!(dumps(&json!("中文")), "\"\\u4e2d\\u6587\"");
+    }
+
+    #[test]
+    fn non_finite_floats_serialize_as_null() {
+        assert_eq!(float_repr(f64::NAN), "null");
+        assert_eq!(float_repr(f64::INFINITY), "null");
+        assert_eq!(float_repr(f64::NEG_INFINITY), "null");
+        let value = serde_json::from_str::<Value>("{\"a\":1e999}").unwrap_or(Value::Null);
+        // 正常有限浮点数仍是合法 JSON
+        assert_eq!(float_repr(1.5), "1.5");
+        assert!(serde_json::from_str::<Value>(&dumps(&value)).is_ok());
     }
 }

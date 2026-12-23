@@ -134,7 +134,11 @@ mod tests {
     use super::*;
 
     fn temp_config_path(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("bilibili-danmu-test-{}-{}.json", name, std::process::id()))
+        std::env::temp_dir().join(format!(
+            "bilibili-danmu-test-{}-{}.json",
+            name,
+            std::process::id()
+        ))
     }
 
     #[test]

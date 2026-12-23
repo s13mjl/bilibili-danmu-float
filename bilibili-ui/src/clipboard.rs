@@ -1,6 +1,6 @@
 //! 剪贴板读取（用于 Ctrl+V 粘贴）。
 
-use windows::Win32::Foundation::{HGLOBAL, HANDLE};
+use windows::Win32::Foundation::{HANDLE, HGLOBAL};
 use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::CF_UNICODETEXT;

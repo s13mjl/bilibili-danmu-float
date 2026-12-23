@@ -15,7 +15,7 @@ use std::cell::Cell;
 use std::time::Instant;
 use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetCursorPos, MSG, PM_REMOVE, PeekMessageW, SendMessageW, TranslateMessage,
+    DispatchMessageW, GetCursorPos, PeekMessageW, SendMessageW, TranslateMessage, MSG, PM_REMOVE,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
 };
 
@@ -55,6 +55,9 @@ fn at(x: i32, y: i32) -> LPARAM {
 
 #[test]
 fn paints_are_deferred_while_dragging() {
+    let _guard = bilibili_ui::window::DESKTOP_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     unsafe {
         let mut real = POINT { x: 0, y: 0 };
         let _ = GetCursorPos(&mut real);
@@ -83,13 +86,23 @@ fn paints_are_deferred_while_dragging() {
         assert_eq!(PAINTS.with(|c| c.get()), 1, "空闲时请求重绘应该立刻画一帧");
 
         // 按下标题栏进入拖动
-        SendMessageW(window.hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(at(200, 20)));
+        SendMessageW(
+            window.hwnd,
+            WM_LBUTTONDOWN,
+            Some(WPARAM(1)),
+            Some(at(200, 20)),
+        );
         pump();
 
         // 拖动过程中（弹幕刷新 / 悬停变化）请求的重绘都要押后
         PAINTS.with(|c| c.set(0));
         for i in 0..5 {
-            SendMessageW(window.hwnd, WM_MOUSEMOVE, Some(WPARAM(1)), Some(at(200 + i, 20)));
+            SendMessageW(
+                window.hwnd,
+                WM_MOUSEMOVE,
+                Some(WPARAM(1)),
+                Some(at(200 + i, 20)),
+            );
             bilibili_ui::window::request_redraw(window.hwnd);
             pump();
         }
@@ -100,7 +113,12 @@ fn paints_are_deferred_while_dragging() {
         );
 
         // 松手后补一帧，画面立刻是新的
-        SendMessageW(window.hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(at(205, 20)));
+        SendMessageW(
+            window.hwnd,
+            WM_LBUTTONUP,
+            Some(WPARAM(0)),
+            Some(at(205, 20)),
+        );
         pump();
         assert_eq!(
             PAINTS.with(|c| c.get()),
@@ -120,6 +138,9 @@ fn paints_are_deferred_while_dragging() {
 /// 缩放期间的重绘**不能**押后：分层窗口改尺寸后旧画面会被拉伸显示。
 #[test]
 fn resize_paints_immediately() {
+    let _guard = bilibili_ui::window::DESKTOP_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     unsafe {
         let mut real = POINT { x: 0, y: 0 };
         let _ = GetCursorPos(&mut real);
@@ -142,7 +163,12 @@ fn resize_paints_immediately() {
         .expect("window");
 
         // 在左边缘按下 -> 进入缩放
-        SendMessageW(window.hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(at(3, 300)));
+        SendMessageW(
+            window.hwnd,
+            WM_LBUTTONDOWN,
+            Some(WPARAM(1)),
+            Some(at(3, 300)),
+        );
         pump();
 
         // 每次请求都要立刻画（少一帧就会看到被拉伸的旧画面）
@@ -161,7 +187,11 @@ fn resize_paints_immediately() {
         PAINTS.with(|c| c.set(0));
         SendMessageW(window.hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(at(3, 300)));
         pump();
-        assert_eq!(PAINTS.with(|c| c.get()), 0, "缩放没有押后的重绘，松手不用补帧");
+        assert_eq!(
+            PAINTS.with(|c| c.get()),
+            0,
+            "缩放没有押后的重绘，松手不用补帧"
+        );
 
         window.destroy();
     }
@@ -193,6 +223,9 @@ impl Delegate for GripProbe {
 /// 拖动时的消息处理必须足够便宜（几十微秒级），否则窗口同样跟不上鼠标。
 #[test]
 fn drag_messages_are_cheap() {
+    let _guard = bilibili_ui::window::DESKTOP_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     unsafe {
         let mut real = POINT { x: 0, y: 0 };
         let _ = GetCursorPos(&mut real);
@@ -214,17 +247,32 @@ fn drag_messages_are_cheap() {
         )
         .expect("window");
 
-        SendMessageW(window.hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(at(200, 20)));
+        SendMessageW(
+            window.hwnd,
+            WM_LBUTTONDOWN,
+            Some(WPARAM(1)),
+            Some(at(200, 20)),
+        );
         pump();
 
         let mut worst = std::time::Duration::ZERO;
         for i in 0..60 {
             let t = Instant::now();
-            SendMessageW(window.hwnd, WM_MOUSEMOVE, Some(WPARAM(1)), Some(at(200 + i, 20)));
+            SendMessageW(
+                window.hwnd,
+                WM_MOUSEMOVE,
+                Some(WPARAM(1)),
+                Some(at(200 + i, 20)),
+            );
             pump();
             worst = worst.max(t.elapsed());
         }
-        SendMessageW(window.hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(at(260, 20)));
+        SendMessageW(
+            window.hwnd,
+            WM_LBUTTONUP,
+            Some(WPARAM(0)),
+            Some(at(260, 20)),
+        );
         pump();
 
         assert!(

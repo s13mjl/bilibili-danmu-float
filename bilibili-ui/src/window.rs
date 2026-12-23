@@ -14,34 +14,34 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::Graphics::Gdi::{
-    GetDC, ReleaseDC, SetBkColor, SetTextColor, HDC, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION,
-    GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetDC, GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, ReleaseDC, SetBkColor, SetTextColor,
+    AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     MONITOR_DEFAULTTONULL,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::HiDpi::{
+    GetDpiForMonitor, GetDpiForSystem, GetDpiForWindow, MDT_EFFECTIVE_DPI,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TRACKMOUSEEVENT, TME_LEAVE,
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
     VK_CONTROL,
 };
-use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetCursorPos, GetMessageW,
-    SetForegroundWindow, SetCursor,
-    GetWindowLongPtrW, GetWindowRect, IsIconic, LoadCursorW, MessageBoxW, PostQuitMessage, RegisterClassExW,
-    SendMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
-    UpdateLayeredWindow, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HWND_NOTOPMOST,
-    HWND_TOPMOST, IDC_ARROW, IDC_IBEAM, MESSAGEBOX_STYLE, MINMAXINFO, MSG, SW_HIDE, SW_MINIMIZE, SW_SHOW,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, ULW_ALPHA,
-    IDYES, MB_ICONQUESTION, MB_YESNO, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP,
-    WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETICON, WM_SIZE,
-    WM_TIMER, WM_CREATE, WM_CHAR, WM_IME_CHAR, WM_MOUSEACTIVATE, MA_ACTIVATE, WNDCLASSEXW,
-    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-    WM_NCHITTEST, WM_SETCURSOR, WM_ACTIVATE, WA_INACTIVE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
+    GetWindowLongPtrW, GetWindowRect, IsIconic, LoadCursorW, MessageBoxW, PostQuitMessage,
+    RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, CREATESTRUCTW, CS_HREDRAW,
+    CS_VREDRAW, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT,
+    HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_IBEAM, IDYES,
+    MA_ACTIVATE, MB_ICONQUESTION, MB_YESNO, MESSAGEBOX_STYLE, MINMAXINFO, MSG, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MINIMIZE, SW_SHOW, ULW_ALPHA,
+    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT,
+    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_HOTKEY, WM_IME_CHAR, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE,
+    WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SETICON, WM_SIZE, WM_TIMER, WNDCLASSEXW,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 /// 鼠标按下的处理结果。
@@ -96,7 +96,7 @@ impl ResizeDirection {
     /// 这个方向对应的鼠标光标。
     pub fn cursor(self) -> windows::core::PCWSTR {
         use windows::Win32::UI::WindowsAndMessaging::{
-            IDC_ARROW, IDC_SIZENESW, IDC_SIZENWSE, IDC_SIZENS, IDC_SIZEWE,
+            IDC_ARROW, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
         };
         match self {
             ResizeDirection::None => IDC_ARROW,
@@ -238,7 +238,8 @@ fn window_scale(hwnd: HWND, fallback: f32) -> f32 {
 fn monitor_scale(monitor: windows::Win32::Graphics::Gdi::HMONITOR) -> f32 {
     let mut dpi_x = 0u32;
     let mut dpi_y = 0u32;
-    let ok = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }.is_ok();
+    let ok =
+        unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }.is_ok();
     if ok && dpi_x > 0 {
         dpi_x as f32 / 96.0
     } else {
@@ -254,7 +255,11 @@ pub fn window_logical_size(hwnd: HWND) -> (i32, i32) {
     }
     let scale = with_state_by_hwnd(hwnd, |state| state.scale).unwrap_or_else(|| {
         let s = window_scale(hwnd, system_scale());
-        if s > 0.0 { s } else { 1.0 }
+        if s > 0.0 {
+            s
+        } else {
+            1.0
+        }
     });
     (
         physical_to_logical(rect.right - rect.left, scale),
@@ -410,7 +415,12 @@ static NEXT_KEY: Mutex<usize> = Mutex::new(1);
 /// 什么都没发生）。
 static LIVE_WINDOWS: AtomicUsize = AtomicUsize::new(0);
 
-/// 自绘分层窗口的句柄。
+/// 桌面相关测试（依赖真实鼠标位置 / 全局光标）串行化用的互斥锁。
+///
+/// 光标是全局资源：多个测试并行把隐藏窗口挪到鼠标下方会让彼此失败。
+pub static DESKTOP_LOCK: Mutex<()> = Mutex::new(());
+
+/// 自动遍历切后台调试：自绘分层窗口的句柄。
 #[derive(Clone, Copy)]
 pub struct Window {
     pub hwnd: HWND,
@@ -693,70 +703,70 @@ fn paint_if_idle(hwnd: HWND, key: usize) {
 /// 重新绘制某个窗口。
 fn redraw_window(hwnd: HWND, key: usize) {
     with_state(key, |state| {
-    let mut rect = RECT::default();
-    unsafe {
-        let _ = GetWindowRect(hwnd, &mut rect);
-    }
-    let width = rect.right - rect.left;
-    let height = rect.bottom - rect.top;
-    if width <= 0 || height <= 0 {
-        return;
-    }
-    let scale = state.scale;
-    let logical_width = physical_to_logical(width, scale);
-    let logical_height = physical_to_logical(height, scale);
-
-    if state.canvas.width != width || state.canvas.height != height {
-        state.canvas.resize(width, height);
-        state.renderer.resize_scratch(width, height);
-        if let Some(surface) = DibSurface::new(width, height) {
-            state.surface = surface;
+        let mut rect = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(hwnd, &mut rect);
         }
-        if let Some(delegate) = state.delegate.as_mut() {
-            delegate.resized(logical_width, logical_height);
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        if width <= 0 || height <= 0 {
+            return;
         }
-    }
-    state.canvas.set_scale(scale);
-    state.renderer.set_scale(scale);
+        let scale = state.scale;
+        let logical_width = physical_to_logical(width, scale);
+        let logical_height = physical_to_logical(height, scale);
 
-    // 委托正在回调里（被借出）时不能画：拿不到委托就会画出一张空画布，
-    // 提交上去窗口就闪一下空白。这种情况交给随后排队的重绘处理。
-    if state.delegate.is_none() {
-        return;
-    }
+        if state.canvas.width != width || state.canvas.height != height {
+            state.canvas.resize(width, height);
+            state.renderer.resize_scratch(width, height);
+            if let Some(surface) = DibSurface::new(width, height) {
+                state.surface = surface;
+            }
+            if let Some(delegate) = state.delegate.as_mut() {
+                delegate.resized(logical_width, logical_height);
+            }
+        }
+        state.canvas.set_scale(scale);
+        state.renderer.set_scale(scale);
 
-    state.canvas.clear();
-    {
-        let WindowState {
-            delegate,
-            canvas,
-            renderer,
-            ..
-        } = state;
-        if let Some(delegate) = delegate.as_mut() {
-            let mut ctx = PaintContext {
+        // 委托正在回调里（被借出）时不能画：拿不到委托就会画出一张空画布，
+        // 提交上去窗口就闪一下空白。这种情况交给随后排队的重绘处理。
+        if state.delegate.is_none() {
+            return;
+        }
+
+        state.canvas.clear();
+        {
+            let WindowState {
+                delegate,
                 canvas,
-                text: renderer,
-                width: logical_width,
-                height: logical_height,
-            };
-            delegate.paint(&mut ctx);
+                renderer,
+                ..
+            } = state;
+            if let Some(delegate) = delegate.as_mut() {
+                let mut ctx = PaintContext {
+                    canvas,
+                    text: renderer,
+                    width: logical_width,
+                    height: logical_height,
+                };
+                delegate.paint(&mut ctx);
+            }
         }
-    }
 
-    // 不透明时整画布乘一遍纯属浪费（一帧要过 100 万字节）
-    let opacity = state.opacity;
-    if opacity < 1.0 {
-        state.canvas.apply_opacity(opacity);
-    }
+        // 不透明时整画布乘一遍纯属浪费（一帧要过 100 万字节）
+        let opacity = state.opacity;
+        if opacity < 1.0 {
+            state.canvas.apply_opacity(opacity);
+        }
 
-    let pixels = state.canvas.pixels();
-    unsafe {
-        let capacity = (state.surface.width * state.surface.height * 4) as usize;
-        let len = pixels.len().min(capacity);
-        std::ptr::copy_nonoverlapping(pixels.as_ptr(), state.surface.bits, len);
-        present(hwnd, &state.surface);
-    }
+        let pixels = state.canvas.pixels();
+        unsafe {
+            let capacity = (state.surface.width * state.surface.height * 4) as usize;
+            let len = pixels.len().min(capacity);
+            std::ptr::copy_nonoverlapping(pixels.as_ptr(), state.surface.bits, len);
+            present(hwnd, &state.surface);
+        }
     });
 }
 
@@ -856,8 +866,8 @@ fn direction_at(hwnd: HWND, key: usize, client_x: i32, client_y: i32) -> ResizeD
     }
 
     // 框架的边缘规则：四周 `resize_border` 逻辑像素
-    let (border, scale) = with_state(key, |state| (state.resize_border, state.scale))
-        .unwrap_or((0, 1.0));
+    let (border, scale) =
+        with_state(key, |state| (state.resize_border, state.scale)).unwrap_or((0, 1.0));
     if border <= 0 {
         return ResizeDirection::None;
     }
@@ -940,9 +950,7 @@ fn register_window_class() {
     }
 
     let class_name = to_wide("BilibiliFloatWindow");
-    let instance = HINSTANCE(
-        unsafe { GetModuleHandleW(None) }.unwrap_or_default().0,
-    );
+    let instance = HINSTANCE(unsafe { GetModuleHandleW(None) }.unwrap_or_default().0);
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         style: CS_HREDRAW | CS_VREDRAW,
@@ -1497,7 +1505,9 @@ fn resize_rect(
 mod redraw_tests {
     use super::*;
     use std::cell::Cell;
-    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, MSG, PM_REMOVE, TranslateMessage};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+    };
 
     thread_local! {
         static PAINTS: Cell<u32> = const { Cell::new(0) };
@@ -1601,13 +1611,11 @@ mod resize_tests {
         let min = (250, 300);
 
         // 先正常缩一点：左边跟着走，右边不动
-        let (left, _top, width, _height) =
-            resize_rect(ResizeDirection::Left, start, 80, 0, min);
+        let (left, _top, width, _height) = resize_rect(ResizeDirection::Left, start, 80, 0, min);
         assert_eq!((left, width), (180, 320), "拖左边应该只改左边");
 
         // 一直往右拖过头：宽度停在 250，右边仍是 500
-        let (left, _top, width, _height) =
-            resize_rect(ResizeDirection::Left, start, 600, 0, min);
+        let (left, _top, width, _height) = resize_rect(ResizeDirection::Left, start, 600, 0, min);
         assert_eq!(width, 250, "宽度应该夹在最小值");
         assert_eq!(left + width, 500, "右边不能跟着一起往右跑");
         assert_eq!(left, 250, "左边应该停在「右边 - 最小宽度」");
@@ -1626,8 +1634,13 @@ mod resize_tests {
     /// 拖右下角缩小时，左上角是固定的，不应该出现位移。
     #[test]
     fn dragging_bottom_right_keeps_origin() {
-        let (left, top, width, height) =
-            resize_rect(ResizeDirection::BottomRight, (100, 100, 400, 600), -600, -900, (250, 300));
+        let (left, top, width, height) = resize_rect(
+            ResizeDirection::BottomRight,
+            (100, 100, 400, 600),
+            -600,
+            -900,
+            (250, 300),
+        );
         assert_eq!((left, top), (100, 100), "拖右下角时左上角不能被移动");
         assert_eq!((width, height), (250, 300), "尺寸应该夹在最小值");
     }
@@ -1638,7 +1651,11 @@ pub fn set_window_topmost(hwnd: HWND, topmost: bool) {
     unsafe {
         let _ = SetWindowPos(
             hwnd,
-            Some(if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST }),
+            Some(if topmost {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            }),
             0,
             0,
             0,
@@ -1730,7 +1747,7 @@ pub fn ask_question(hwnd: HWND, title: &str, message: &str) -> bool {
     }
 }
 
-/// 启动定时器（WM_TIMER 会转发给 delegate 的 	imer）。
+/// 启动定时器（WM_TIMER 会转发给 delegate 的 timer）。
 pub fn start_timer(hwnd: HWND, id: usize, interval_ms: u32) {
     unsafe {
         windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(hwnd), id, interval_ms, None);
@@ -1877,4 +1894,3 @@ impl MessageBoxKind {
         }
     }
 }
-

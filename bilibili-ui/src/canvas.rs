@@ -254,15 +254,7 @@ impl Canvas {
     /// 圆角矩形里「整段都在里面」的部分覆盖率恒为 1（中间那条竖带；上下圆角
     /// 行里内缩 r 的横带），这些整段走整数快路径；只有四个角上的小块逐像素
     /// 算 SDF。卡片、面板一帧几万像素，差别就是几毫秒。
-    pub fn fill_round_rect(
-        &mut self,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        radius: f32,
-        color: Color,
-    ) {
+    pub fn fill_round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Color) {
         if color.a == 0 || w <= 0.0 || h <= 0.0 {
             return;
         }
@@ -321,15 +313,7 @@ impl Canvas {
     }
 
     /// 画一条抗锯齿直线（逻辑像素）。
-    pub fn stroke_line(
-        &mut self,
-        x1: f32,
-        y1: f32,
-        x2: f32,
-        y2: f32,
-        width: f32,
-        color: Color,
-    ) {
+    pub fn stroke_line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: Color) {
         let s = self.scale;
         let (x1, y1, x2, y2, width) = (x1 * s, y1 * s, x2 * s, y2 * s, width * s);
         let dx = x2 - x1;
@@ -383,6 +367,7 @@ impl Canvas {
     }
 
     /// 描边一个圆角矩形（逻辑像素，解析式抗锯齿）。
+    #[allow(clippy::too_many_arguments)]
     pub fn stroke_round_rect(
         &mut self,
         x: f32,
@@ -485,8 +470,14 @@ mod tests {
 
     #[test]
     fn parses_hex_colors() {
-        assert_eq!(Color::from_hex("#fb7299"), Some(Color::rgb(0xfb, 0x72, 0x99)));
-        assert_eq!(Color::from_hex("00a1d6"), Some(Color::rgb(0x00, 0xa1, 0xd6)));
+        assert_eq!(
+            Color::from_hex("#fb7299"),
+            Some(Color::rgb(0xfb, 0x72, 0x99))
+        );
+        assert_eq!(
+            Color::from_hex("00a1d6"),
+            Some(Color::rgb(0x00, 0xa1, 0xd6))
+        );
         assert_eq!(Color::from_hex("bad"), None);
     }
 }

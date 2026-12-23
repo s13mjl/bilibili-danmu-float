@@ -358,6 +358,7 @@ impl Delegate for ManualCookieDelegate {
 impl ManualCookieDelegate {
     /// 横坐标 -> 字符索引（用缓存的字符宽度）。
     fn index_at(&self, x: i32) -> usize {
-        self.input.index_at_x_with(&self.char_widths, x - self.text_x)
+        self.input
+            .index_at_x_with(&self.char_widths, x - self.text_x)
     }
 }

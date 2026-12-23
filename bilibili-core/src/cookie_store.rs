@@ -46,7 +46,11 @@ pub fn load_cookie() -> Option<String> {
     if let Ok(encrypted) = std::fs::read(&path) {
         let plain = unprotect(&encrypted).ok()?;
         let cookie = String::from_utf8(plain).ok()?.trim().to_string();
-        return if cookie.is_empty() { None } else { Some(cookie) };
+        return if cookie.is_empty() {
+            None
+        } else {
+            Some(cookie)
+        };
     }
 
     // 旧版明文迁移

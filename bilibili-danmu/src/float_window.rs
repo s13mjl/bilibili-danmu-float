@@ -165,7 +165,11 @@ impl FloatDelegate {
                 ("超级无敌大帅哥", "这个直播间也太好看了吧！", "#00a1d6"),
                 ("bilibili_user", "前排围观，主播加油鸭~", "#fb7299"),
                 ("路过的观众", "666666666666", "#7c3aed"),
-                ("测试用户", "这是一条比较长的测试弹幕，用来验证自动换行的效果是否正确", "#22c55e"),
+                (
+                    "测试用户",
+                    "这是一条比较长的测试弹幕，用来验证自动换行的效果是否正确",
+                    "#22c55e",
+                ),
                 ("A", "短", "#f59e0b"),
             ];
             for (name, text, color) in samples {
@@ -417,7 +421,7 @@ impl FloatDelegate {
 
     /// 把鼠标的纵向位置换算成滚动量（拖滚动条用）。
     fn scroll_to(&mut self, y: i32) {
-        let height = self.hwnd.map(|h| window_height(h)).unwrap_or(600);
+        let height = self.hwnd.map(window_height).unwrap_or(600);
         let (list_top, list_bottom) = self.list_area(height);
         let visible = list_bottom - list_top;
         let max_scroll = (self.content_height - visible).max(0);
@@ -447,7 +451,8 @@ impl FloatDelegate {
             return theme::OPACITY_MAX;
         }
         let ratio = ((x - sx) as f32 / (sw - 12) as f32).clamp(0.0, 1.0);
-        theme::OPACITY_MIN + (ratio * (theme::OPACITY_MAX - theme::OPACITY_MIN) as f32).round() as i32
+        theme::OPACITY_MIN
+            + (ratio * (theme::OPACITY_MAX - theme::OPACITY_MIN) as f32).round() as i32
     }
 
     fn set_opacity_value(&mut self, value: i32) {
@@ -683,7 +688,13 @@ impl Delegate for FloatDelegate {
             use windows::Win32::UI::Input::KeyboardAndMouse::{
                 RegisterHotKey, MOD_ALT, MOD_CONTROL,
             };
-            RegisterHotKey(Some(ctx.hwnd), HOTKEY_LOCK_ID as i32, MOD_CONTROL | MOD_ALT, 0x4C).is_ok()
+            RegisterHotKey(
+                Some(ctx.hwnd),
+                HOTKEY_LOCK_ID as i32,
+                MOD_CONTROL | MOD_ALT,
+                0x4C,
+            )
+            .is_ok()
         };
         if !registered {
             bilibili_core::log::log(
@@ -716,13 +727,8 @@ impl Delegate for FloatDelegate {
         let (list_top, list_bottom) = self.list_area(height);
 
         // 弹幕列表背景
-        ctx.canvas.fill_rect(
-            0,
-            list_top,
-            width,
-            list_bottom - list_top,
-            theme::SCROLL_BG,
-        );
+        ctx.canvas
+            .fill_rect(0, list_top, width, list_bottom - list_top, theme::SCROLL_BG);
 
         self.paint_title(ctx, width);
         self.paint_list(ctx, list_top, list_bottom, width);
@@ -820,7 +826,7 @@ impl Delegate for FloatDelegate {
     }
 
     fn wheel(&mut self, delta: i32) {
-        let height = self.hwnd.map(|h| window_height(h)).unwrap_or(600);
+        let height = self.hwnd.map(window_height).unwrap_or(600);
         // 每格约 30 像素
         self.scroll_by(-delta / 120 * 30, height);
     }
@@ -902,7 +908,7 @@ impl Delegate for FloatDelegate {
     }
 
     fn tray_notify(&mut self, event: u32) {
-        if event == WM_LBUTTONDBLCLK as u32 {
+        if event == WM_LBUTTONDBLCLK {
             let visible = self
                 .hwnd
                 .map(|h| unsafe {
@@ -914,7 +920,7 @@ impl Delegate for FloatDelegate {
             } else {
                 self.show_from_tray();
             }
-        } else if event == WM_RBUTTONUP as u32 {
+        } else if event == WM_RBUTTONUP {
             self.show_tray_menu();
         }
     }
@@ -987,8 +993,14 @@ impl FloatDelegate {
         // 状态（「已连接」这类补充信息）只在真的有地方的时候才画
         if plan.show_status && title_width > 0 {
             let status_x = 10 + title_width + 8;
-            ctx.text
-                .draw(ctx.canvas, status_x, 15, &self.status, &status_spec, theme::PINK);
+            ctx.text.draw(
+                ctx.canvas,
+                status_x,
+                15,
+                &self.status,
+                &status_spec,
+                theme::PINK,
+            );
         }
 
         ctx.canvas.fill_round_rect(
@@ -1049,7 +1061,8 @@ impl FloatDelegate {
         let card_x = theme::LIST_MARGIN + theme::CARD_MARGIN_X;
         let card_width = width - 2 * theme::LIST_MARGIN - 2 * theme::CARD_MARGIN_X;
 
-        ctx.canvas.set_clip(0, list_top, width, list_bottom - list_top);
+        ctx.canvas
+            .set_clip(0, list_top, width, list_bottom - list_top);
 
         // 只画看得到的那几条：items 最多留 200 条，而列表里一次只看得见十几条，
         // 原来每条都要克隆一遍用户名 / 正文 / 折行结果（一帧几百次分配），
@@ -1067,7 +1080,8 @@ impl FloatDelegate {
 
         for index in first_visible..self.items.len() {
             let item = &self.items[index];
-            let y = list_top + theme::LIST_MARGIN + theme::CARD_MARGIN_Y + item.offset - self.scroll;
+            let y =
+                list_top + theme::LIST_MARGIN + theme::CARD_MARGIN_Y + item.offset - self.scroll;
             if y > list_bottom {
                 break;
             }
@@ -1155,8 +1169,9 @@ impl FloatDelegate {
             let bar_x = width - bar_width - SCROLLBAR_GAP;
             let handle_height = self.scrollbar_handle_height(visible);
             let max_scroll = (self.content_height - visible).max(1);
-            let handle_y =
-                list_top + (self.scroll as f32 / max_scroll as f32 * (visible - handle_height) as f32) as i32;
+            let handle_y = list_top
+                + (self.scroll as f32 / max_scroll as f32 * (visible - handle_height) as f32)
+                    as i32;
             ctx.canvas.fill_round_rect(
                 bar_x as f32,
                 handle_y as f32,
@@ -1214,19 +1229,16 @@ impl FloatDelegate {
 
     /// 命中某个弹幕卡片。
     fn hit_item(&self, x: i32, y: i32) -> Option<usize> {
-        let height = self.hwnd.map(|h| window_height(h)).unwrap_or(600);
-        let width = self.hwnd.map(|h| window_width(h)).unwrap_or(400);
+        let height = self.hwnd.map(window_height).unwrap_or(600);
+        let width = self.hwnd.map(window_width).unwrap_or(400);
         let (list_top, _list_bottom) = self.list_area(height);
         let card_x = theme::LIST_MARGIN + theme::CARD_MARGIN_X;
         let card_width = width - 2 * theme::LIST_MARGIN - 2 * theme::CARD_MARGIN_X;
 
         for (index, item) in self.items.iter().enumerate() {
-            let item_y = list_top + theme::LIST_MARGIN + theme::CARD_MARGIN_Y + item.offset - self.scroll;
-            if x >= card_x
-                && x < card_x + card_width
-                && y >= item_y
-                && y < item_y + item.height
-            {
+            let item_y =
+                list_top + theme::LIST_MARGIN + theme::CARD_MARGIN_Y + item.offset - self.scroll;
+            if x >= card_x && x < card_x + card_width && y >= item_y && y < item_y + item.height {
                 return Some(index);
             }
         }
@@ -1301,7 +1313,6 @@ fn window_height(hwnd: HWND) -> i32 {
     bilibili_ui::window::window_logical_size(hwnd).1
 }
 
-
 #[cfg(test)]
 mod slider_tests {
     use super::*;
@@ -1312,7 +1323,8 @@ mod slider_tests {
     /// 只有明确的鉴权失败才需要重新登录；网络重试 / 放弃连接都不能清 cookie。
     #[test]
     fn only_auth_failure_requires_relogin() {
-        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
+        let mut delegate =
+            FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
 
         assert!(!delegate.handle_event(DanmuEvent::Status("正在登录".to_string())));
         assert!(!delegate.handle_event(DanmuEvent::Retrying {
@@ -1371,7 +1383,8 @@ mod slider_tests {
     /// 礼物等富事件默认不显示，打开开关后才进入列表。
     #[test]
     fn rich_events_hidden_by_default_and_shown_when_enabled() {
-        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
+        let mut delegate =
+            FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
         delegate.handle_live_event(LiveEvent::Gift {
             username: "土豪".to_string(),
             gift_name: "辣条".to_string(),
@@ -1398,7 +1411,8 @@ mod slider_tests {
     /// 暂停滚动：新弹幕先排队，继续后再插入顶部。
     #[test]
     fn pause_queues_danmu_until_resumed() {
-        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
+        let mut delegate =
+            FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
         delegate.set_paused(true);
         delegate.handle_live_event(LiveEvent::Danmu {
             username: "a".to_string(),
@@ -1423,7 +1437,9 @@ mod slider_tests {
     #[test]
     fn hotkey_toggles_click_through_style() {
         use bilibili_ui::window::{Window, WindowOptions};
-        use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GWL_EXSTYLE, WS_EX_TRANSPARENT};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, GWL_EXSTYLE, WS_EX_TRANSPARENT,
+        };
 
         let window = Window::new(
             Box::new(FloatDelegate::new(
@@ -1448,7 +1464,8 @@ mod slider_tests {
         )
         .expect("window");
 
-        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
+        let mut delegate =
+            FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
         delegate.hwnd = Some(window.hwnd);
         let mask = WS_EX_TRANSPARENT.0 as isize;
         let ex = || unsafe { GetWindowLongPtrW(window.hwnd, GWL_EXSTYLE) };
@@ -1494,8 +1511,7 @@ mod slider_tests {
         .expect("window");
 
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut delegate =
-            FloatDelegate::new("1".to_string(), "测试".to_string(), false, rx);
+        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false, rx);
         delegate.hwnd = Some(window.hwnd);
         tx.send(DanmuEvent::Live(LiveEvent::Danmu {
             username: "u".to_string(),
@@ -1525,7 +1541,8 @@ mod slider_tests {
     /// 缩放区：四个角 + 几条边，右边的滚动条那一条不算。
     #[test]
     fn resize_zones_cover_corners_and_edges() {
-        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
+        let mut delegate =
+            FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
         let mut canvas = Canvas::new(400, 600);
         let mut renderer = TextRenderer::new(400, 600).unwrap();
         {
@@ -1641,7 +1658,12 @@ mod slider_tests {
 
         // 标题最多画到 slider_x - 18（左边距 10 + 空隙 8），
         // 这段空隙里不该有任何文字像素（文字只会是 Title / Pink，都不是背景色）
-        let bg = [theme::CONTAINER.b, theme::CONTAINER.g, theme::CONTAINER.r, 255];
+        let bg = [
+            theme::CONTAINER.b,
+            theme::CONTAINER.g,
+            theme::CONTAINER.r,
+            255,
+        ];
         let gap_start = slider_x - 7;
         let gap_end = slider_x - 1;
         for y in 6..34 {
@@ -1689,11 +1711,7 @@ mod slider_tests {
                 };
                 delegate.paint(&mut ctx);
             }
-            let path = format!(
-                "{}/titlebar_{}.bmp",
-                std::env::temp_dir().display(),
-                width
-            );
+            let path = format!("{}/titlebar_{}.bmp", std::env::temp_dir().display(), width);
             write_bmp(&path, &canvas, (0xf0, 0xf0, 0xf0));
             eprintln!("wrote {}", path);
         }
@@ -1741,7 +1759,8 @@ mod slider_tests {
     /// 滚动条手柄可以拖着滚动弹幕列表。
     #[test]
     fn scrollbar_can_be_dragged() {
-        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
+        let mut delegate =
+            FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
         let mut canvas = Canvas::new(400, 600);
         let mut renderer = TextRenderer::new(400, 600).unwrap();
         {
@@ -1785,7 +1804,10 @@ mod slider_tests {
         };
         // 按在手柄上
         let action = delegate.mouse_down(handle.0 + 2, handle.1 + 2, &ctx);
-        assert!(delegate.dragging_scrollbar, "按下滚动条手柄后应该进入拖动状态");
+        assert!(
+            delegate.dragging_scrollbar,
+            "按下滚动条手柄后应该进入拖动状态"
+        );
         assert_eq!(action, MouseAction::None);
 
         // 往下拖，滚动量应该变大
@@ -1796,6 +1818,9 @@ mod slider_tests {
     /// 按住左键不动，光标不应该从缩放箭头变成别的样子。
     #[test]
     fn cursor_keeps_resize_arrow_while_holding_button() {
+        let _desktop_guard = bilibili_ui::window::DESKTOP_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
         // 把隐藏窗口挪到「真实鼠标」的位置，让探针和真实场景一致
@@ -1807,11 +1832,16 @@ mod slider_tests {
         use bilibili_ui::window::Window;
         use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetCursor, LoadCursorW, SendMessageW, WM_LBUTTONDOWN, IDC_SIZENS,
+            GetCursor, LoadCursorW, SendMessageW, IDC_SIZENS, WM_LBUTTONDOWN,
         };
 
         let window = Window::new(
-            Box::new(FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events())),
+            Box::new(FloatDelegate::new(
+                "1".to_string(),
+                "测试".to_string(),
+                false,
+                test_events(),
+            )),
             bilibili_ui::window::WindowOptions {
                 title: "probe".to_string(),
                 width: 400,
@@ -1846,13 +1876,14 @@ mod slider_tests {
                             break;
                         }
                         let _ = windows::Win32::UI::WindowsAndMessaging::TranslateMessage(&msg);
-                        let _ =
-                            windows::Win32::UI::WindowsAndMessaging::DispatchMessageW(&msg);
+                        let _ = windows::Win32::UI::WindowsAndMessaging::DispatchMessageW(&msg);
                     }
                 }
             }
 
-            let sizens = LoadCursorW(None, IDC_SIZENS).map(|c| c.0 as usize).unwrap_or(0);
+            let sizens = LoadCursorW(None, IDC_SIZENS)
+                .map(|c| c.0 as usize)
+                .unwrap_or(0);
 
             // 1) 先把光标明确设成竖直缩放箭头（基线）
             let _ = windows::Win32::UI::WindowsAndMessaging::SetCursor(Some(
@@ -1865,12 +1896,7 @@ mod slider_tests {
             // 2) 在窗口底边按下左键（不移动）
             let lparam = LPARAM(((597u32) << 16 | (200u32 & 0xffff)) as isize);
             eprintln!("窗口位置 = ({}, {})", wx, wy);
-            SendMessageW(
-                window.hwnd,
-                WM_LBUTTONDOWN,
-                Some(WPARAM(1)),
-                Some(lparam),
-            );
+            SendMessageW(window.hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(lparam));
             pump();
             let after = GetCursor().0 as usize;
             eprintln!("按住后 cursor = {} (SIZENS={})", after, sizens);
@@ -1881,7 +1907,8 @@ mod slider_tests {
 
     #[test]
     fn slider_drag_changes_opacity() {
-        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
+        let mut delegate =
+            FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
         let mut canvas = Canvas::new(400, 600);
         let mut renderer = TextRenderer::new(400, 600).unwrap();
         {
@@ -1904,7 +1931,10 @@ mod slider_tests {
 
         // 按在滑块最左边（应该把透明度拉到最小）
         let action = delegate.mouse_down(slider.0 + 2, slider.1 + slider.3 / 2, &ctx);
-        println!("mouse_down -> {:?}, dragging_slider={}", action, delegate.dragging_slider);
+        println!(
+            "mouse_down -> {:?}, dragging_slider={}",
+            action, delegate.dragging_slider
+        );
         assert!(delegate.dragging_slider, "按下后没有进入拖动状态");
 
         let before = delegate.opacity;
@@ -1930,7 +1960,12 @@ mod paint_bench {
     #[test]
     #[ignore]
     fn paint_cost() {
-        let mut delegate = FloatDelegate::new("1".to_string(), "【主舞台】PGL新加坡Major".to_string(), false, test_events());
+        let mut delegate = FloatDelegate::new(
+            "1".to_string(),
+            "【主舞台】PGL新加坡Major".to_string(),
+            false,
+            test_events(),
+        );
         delegate.status = "已连接".to_string();
         for i in 0..200 {
             delegate.push_danmu(
@@ -1947,7 +1982,12 @@ mod paint_bench {
         // 首次（含排版）
         let t0 = Instant::now();
         {
-            let mut ctx = PaintContext { canvas: &mut canvas, text: &mut renderer, width, height };
+            let mut ctx = PaintContext {
+                canvas: &mut canvas,
+                text: &mut renderer,
+                width,
+                height,
+            };
             delegate.paint(&mut ctx);
         }
         eprintln!("首次 paint（含 layout）: {:?}", t0.elapsed());
@@ -1966,7 +2006,12 @@ mod paint_bench {
         for _ in 0..n {
             let t = Instant::now();
             {
-                let mut ctx = PaintContext { canvas: &mut canvas, text: &mut renderer, width, height };
+                let mut ctx = PaintContext {
+                    canvas: &mut canvas,
+                    text: &mut renderer,
+                    width,
+                    height,
+                };
                 delegate.paint(&mut ctx);
             }
             total += t.elapsed();
@@ -2051,7 +2096,15 @@ mod resize_bench {
             for step in 0..80 {
                 let w = 250 + step * 3;
                 let t = Instant::now();
-                let _ = SetWindowPos(window.hwnd, None, 0, 0, w, 600, SWP_NOZORDER | SWP_NOACTIVATE);
+                let _ = SetWindowPos(
+                    window.hwnd,
+                    None,
+                    0,
+                    0,
+                    w,
+                    600,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
                 pump();
                 let d = t.elapsed();
                 total += d;
@@ -2060,7 +2113,12 @@ mod resize_bench {
             }
             // 松手
             let t = Instant::now();
-            SendMessageW(window.hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(LPARAM(((300 << 16) | 397) as isize)));
+            SendMessageW(
+                window.hwnd,
+                WM_LBUTTONUP,
+                Some(WPARAM(0)),
+                Some(LPARAM(((300 << 16) | 397) as isize)),
+            );
             pump();
             eprintln!(
                 "缩放每步: 平均 {:?}, 最慢 {:?}; 松手 {:?}",

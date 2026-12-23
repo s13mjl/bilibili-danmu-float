@@ -68,24 +68,11 @@ pub fn get_wbi_mixin_key(cookie: &str) -> Option<String> {
 
 fn fetch_wbi_mixin_key(cookie: &str) -> Option<String> {
     let url = "https://api.bilibili.com/x/web-interface/nav";
-    let body = http_get(
-        url,
-        &[("User-Agent", UA_CHROME), ("Cookie", cookie)],
-        10,
-    )
-    .ok()?;
+    let body = http_get(url, &[("User-Agent", UA_CHROME), ("Cookie", cookie)], 10).ok()?;
 
     let data: Value = serde_json::from_str(&body).ok()?;
-    let img_url = data
-        .get("data")?
-        .get("wbi_img")?
-        .get("img_url")?
-        .as_str()?;
-    let sub_url = data
-        .get("data")?
-        .get("wbi_img")?
-        .get("sub_url")?
-        .as_str()?;
+    let img_url = data.get("data")?.get("wbi_img")?.get("img_url")?.as_str()?;
+    let sub_url = data.get("data")?.get("wbi_img")?.get("sub_url")?.as_str()?;
 
     let img_key = img_url.rsplit('/').next()?.split('.').next()?;
     let sub_key = sub_url.rsplit('/').next()?.split('.').next()?;
@@ -139,7 +126,7 @@ pub fn get_danmu_info(room_id: &str, cookie: &str) -> Option<Value> {
     }
 }
 
-/// 获取直播间信息（room_init + get_info），对应 `danmu_float.py` 的实现。
+/// 获取直播间信息（room_init + get_info）。
 pub fn get_room_info(room_id: &str) -> RoomInfo {
     let fallback_title = format!("直播间 {}", room_id);
 
@@ -233,7 +220,7 @@ pub fn get_room_info(room_id: &str) -> RoomInfo {
     }
 }
 
-/// 只调用 get_info，返回原始数据（对应 `main.py` 的实现）。
+/// 只调用 get_info，返回原始数据。
 pub fn get_room_info_raw(room_id: &str) -> Option<Value> {
     let url = format!(
         "https://api.live.bilibili.com/room/v1/Room/get_info?room_id={}",

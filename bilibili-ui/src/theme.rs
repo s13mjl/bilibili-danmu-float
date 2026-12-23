@@ -4,15 +4,11 @@ use crate::canvas::Color;
 
 /// B 站粉。
 pub const PINK: Color = Color::rgb(0xfb, 0x72, 0x99);
-/// B 站蓝（`main.py` 版本使用）。
+/// B 站蓝。
 pub const BLUE: Color = Color::rgb(0x00, 0xa1, 0xd6);
-/// 蓝色确认按钮悬停色（对应 `main.py` 的 `#confirmBtn:hover`）。
-pub const BLUE_HOVER: Color = Color::rgb(0x00, 0xb5, 0xe5);
-/// 蓝色确认按钮按下色（对应 `main.py` 的 `#confirmBtn:pressed`）。
-pub const BLUE_PRESSED: Color = Color::rgb(0x00, 0x89, 0xb3);
-/// 粉色确认按钮悬停色（对应 `danmu_float.py` 的 `#confirmBtn:hover`）。
+/// 粉色主按钮悬停色。
 pub const PINK_HOVER: Color = Color::rgb(0xfc, 0x8b, 0xab);
-/// 粉色确认按钮按下色（对应 `danmu_float.py` 的 `#confirmBtn:pressed`）。
+/// 粉色主按钮按下色。
 pub const PINK_PRESSED: Color = Color::rgb(0xe5, 0x5a, 0x85);
 /// 次按钮（深灰底）按下色。
 pub const BUTTON_PRESSED: Color = Color::rgb(0x33, 0x33, 0x33);
@@ -59,8 +55,6 @@ pub const BOTTOM_BAR_HEIGHT: i32 = 28;
 pub const GRIP_HEIGHT: i32 = 20;
 /// 标题栏按钮尺寸。
 pub const BUTTON_SIZE: i32 = 32;
-/// 关闭按钮尺寸（对话框）。
-pub const DIALOG_CLOSE_SIZE: i32 = 30;
 /// 透明度滑块宽度。
 pub const OPACITY_SLIDER_WIDTH: i32 = 60;
 /// 文本选区高亮色。

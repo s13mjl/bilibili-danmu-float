@@ -31,10 +31,7 @@ pub fn find_edge_exe() -> Result<PathBuf, String> {
             "Microsoft\\Edge\\Application\\msedge.exe",
         ),
         ("PROGRAMFILES", "Microsoft\\Edge\\Application\\msedge.exe"),
-        (
-            "LOCALAPPDATA",
-            "Microsoft\\Edge\\Application\\msedge.exe",
-        ),
+        ("LOCALAPPDATA", "Microsoft\\Edge\\Application\\msedge.exe"),
     ];
 
     for (var, suffix) in candidates {
@@ -127,7 +124,10 @@ pub fn find_login_tab(port: u16) -> Option<Value> {
             && !url.starts_with("devtools://")
             && !url.starts_with("chrome-extension://")
         {
-            log(&format!("找到登录标签: {}", url.chars().take(80).collect::<String>()));
+            log(&format!(
+                "找到登录标签: {}",
+                url.chars().take(80).collect::<String>()
+            ));
             return Some(tab.clone());
         }
     }
@@ -196,7 +196,11 @@ pub fn cdp_get_cookies(port: u16) -> Result<Vec<Cookie>, String> {
                 .map(|list| {
                     list.iter()
                         .map(|c| Cookie {
-                            name: c.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                            name: c
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
                             value: c
                                 .get("value")
                                 .and_then(Value::as_str)
@@ -368,14 +372,7 @@ where
     let profile = dedicated_profile_dir()?;
     status("正在启动 Edge 登录窗口...", &mut on_status);
 
-    login_with_profile(
-        &edge_exe,
-        &profile,
-        30,
-        timeout_sec,
-        cancel,
-        &mut on_status,
-    )
+    login_with_profile(&edge_exe, &profile, 30, timeout_sec, cancel, &mut on_status)
 }
 
 /// 上一次启动的 Edge 进程（记在 pid 文件里），先杀掉。
@@ -618,8 +615,11 @@ mod tests {
 
     #[test]
     fn finds_edge_executable() {
-        // 本机装有 Edge，路径应当能找到
-        assert!(find_edge_exe().is_ok());
+        // 本机装了 Edge 时应能找到；没装就跳过，避免测试依赖本机环境
+        match find_edge_exe() {
+            Ok(path) => assert!(path.exists(), "找到的 Edge 路径应真实存在"),
+            Err(_) => eprintln!("跳过：本机未安装 Edge"),
+        }
     }
 
     #[test]

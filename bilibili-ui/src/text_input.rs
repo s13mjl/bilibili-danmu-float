@@ -283,6 +283,7 @@ impl TextInput {
     /// 把文本和插入光标画到画布上。
     ///
     /// 返回光标所在的 x 坐标（相对 `x`）。文本过长时按光标位置横向滚动。
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         canvas: &mut Canvas,
@@ -324,13 +325,7 @@ impl TextInput {
         renderer.draw(canvas, x - scroll, y, &self.text, spec, color);
 
         if caret_visible {
-            canvas.fill_rect(
-                x - scroll + caret_width,
-                y,
-                1,
-                line_height,
-                caret_color,
-            );
+            canvas.fill_rect(x - scroll + caret_width, y, 1, line_height, caret_color);
         }
 
         caret_width - scroll

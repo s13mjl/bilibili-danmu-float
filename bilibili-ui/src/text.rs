@@ -9,11 +9,11 @@ use std::collections::HashMap;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, SIZE};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteObject, DrawTextW, GetTextExtentPoint32W,
-    SelectObject, SetBkColor, SetBkMode, SetTextAlign, SetTextColor, ANTIALIASED_QUALITY,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DIB_RGB_COLORS, FF_DONTCARE, FW_NORMAL, HDC, HGDIOBJ, HFONT, OUT_TT_PRECIS,
-    OPAQUE, TA_LEFT, TA_TOP,
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteObject, DrawTextW,
+    GetTextExtentPoint32W, SelectObject, SetBkColor, SetBkMode, SetTextAlign, SetTextColor,
+    ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, FF_DONTCARE, FW_NORMAL, HDC, HFONT, HGDIOBJ,
+    OPAQUE, OUT_TT_PRECIS, TA_LEFT, TA_TOP,
 };
 use windows::Win32::Graphics::Gdi::{DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_TOP};
 
@@ -313,19 +313,13 @@ impl TextRenderer {
         }
         unsafe {
             let wide = to_wide_text(text);
-            let mut size = SIZE {
-                cx: 0,
-                cy: 0,
-            };
+            let mut size = SIZE { cx: 0, cy: 0 };
             let old = SelectObject(self.scratch.dc, HGDIOBJ(font.0));
             let ok = GetTextExtentPoint32W(self.scratch.dc, &wide, &mut size).as_bool();
             SelectObject(self.scratch.dc, old);
             if ok {
                 // 超采样尺寸折回物理像素（向上取整，避免文字被截断）
-                (
-                    (size.cx + SCALE - 1) / SCALE,
-                    (size.cy + SCALE - 1) / SCALE,
-                )
+                ((size.cx + SCALE - 1) / SCALE, (size.cy + SCALE - 1) / SCALE)
             } else {
                 (0, 0)
             }
@@ -361,11 +355,21 @@ impl TextRenderer {
 
     /// 逐字宽度（逻辑像素，用于换行计算）。
     pub fn char_widths(&mut self, text: &str, spec: &FontSpec) -> Vec<f32> {
-        text.chars().map(|ch| self.char_width_f32(ch, spec)).collect()
+        text.chars()
+            .map(|ch| self.char_width_f32(ch, spec))
+            .collect()
     }
 
     /// 把一段文字绘制到画布上，`(x, y)` 是文字框左上角（逻辑像素）。
-    pub fn draw(&mut self, canvas: &mut Canvas, x: i32, y: i32, text: &str, spec: &FontSpec, color: Color) {
+    pub fn draw(
+        &mut self,
+        canvas: &mut Canvas,
+        x: i32,
+        y: i32,
+        text: &str,
+        spec: &FontSpec,
+        color: Color,
+    ) {
         if text.is_empty() {
             return;
         }
@@ -412,6 +416,7 @@ impl TextRenderer {
     /// 字形覆盖率会缓存：同一条弹幕的文字每帧都一样，却要重新走一遍
     /// GDI 光栅化 + 2 倍降采样（一条 20 字弹幕就要 0.5ms），窗口一拖动、
     /// 一悬停就卡。缓存之后每帧只剩「把覆盖率混进画布」这一步。
+    #[allow(clippy::too_many_arguments)]
     fn draw_run(
         &mut self,
         canvas: &mut Canvas,
@@ -435,11 +440,7 @@ impl TextRenderer {
         let logical_width = text_width as f32 / self.scale;
 
         // 取缓存，没有就现场渲染一份
-        if let Some(run) = self
-            .glyphs
-            .get(&cache_spec)
-            .and_then(|map| map.get(text))
-        {
+        if let Some(run) = self.glyphs.get(&cache_spec).and_then(|map| map.get(text)) {
             run.blend(canvas, x, y, color);
             return logical_width;
         }
@@ -453,7 +454,13 @@ impl TextRenderer {
     }
 
     /// 把一段文字渲染成覆盖率位图（黑底白字，再按 SCALE 降采样）。
-    fn render_run(&mut self, text: &str, font: HFONT, text_width: i32, text_height: i32) -> Option<GlyphRun> {
+    fn render_run(
+        &mut self,
+        text: &str,
+        font: HFONT,
+        text_width: i32,
+        text_height: i32,
+    ) -> Option<GlyphRun> {
         let (sw, sh) = (text_width * SCALE, text_height * SCALE);
         // 暂存位图放不下就跳过（正常情况下尺寸足够）。
         // 注意：暂存位图是按 SCALE 倍存的，所以要拿 2 倍尺寸去比，
@@ -471,7 +478,10 @@ impl TextRenderer {
             // TRANSPARENT 下画出来的是 1-bit 硬边字形（会显得歪歪扭扭）。
             SetBkMode(self.scratch.dc, OPAQUE);
             SetBkColor(self.scratch.dc, windows::Win32::Foundation::COLORREF(0));
-            SetTextColor(self.scratch.dc, windows::Win32::Foundation::COLORREF(0x00FF_FFFF));
+            SetTextColor(
+                self.scratch.dc,
+                windows::Win32::Foundation::COLORREF(0x00FF_FFFF),
+            );
             SetTextAlign(self.scratch.dc, TA_LEFT | TA_TOP);
 
             let mut wide = to_wide_text(text);
@@ -667,11 +677,17 @@ mod scale_tests {
 
         let mut canvas = Canvas::new(400, 200);
         canvas.set_scale(2.0);
-        renderer.draw(&mut canvas, 10, 10, "测试", &spec, Color::rgb(255, 255, 255));
+        renderer.draw(
+            &mut canvas,
+            10,
+            10,
+            "测试",
+            &spec,
+            Color::rgb(255, 255, 255),
+        );
         // 逻辑 (10,10) 起画 → 物理 (20,20) 起应有字形像素
-        let has_pixel = (20..60).any(|y| {
-            (20..100).any(|x| canvas.pixels()[(y * 400 + x) * 4 + 3] != 0)
-        });
+        let has_pixel =
+            (20..60).any(|y| (20..100).any(|x| canvas.pixels()[(y * 400 + x) * 4 + 3] != 0));
         assert!(has_pixel, "2x 缩放下应在物理 (20,20) 附近画出文字");
     }
 }
