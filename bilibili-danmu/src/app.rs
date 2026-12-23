@@ -80,8 +80,41 @@ pub fn parse_args() -> Options {
     options
 }
 
+/// 单实例保护：已有实例时把旧窗口唤到前台并返回 false。
+fn acquire_single_instance() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+
+    let name: Vec<u16> = "Local\\bilibili-danmu-single"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    match unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) } {
+        Ok(handle) => {
+            let already = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+            if already {
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
+                bilibili_ui::window::bring_windows_to_front();
+                false
+            } else {
+                // 故意不关闭句柄：进程存活期间一直持有互斥体，退出时由系统回收
+                true
+            }
+        }
+        // 创建互斥体失败不阻塞正常启动
+        Err(_) => true,
+    }
+}
+
 /// 启动应用。
 pub fn run() {
+    if !acquire_single_instance() {
+        return;
+    }
+
     let options = parse_args();
 
     if options.input_only {
@@ -224,27 +257,46 @@ pub fn show_room_input() {
 
 /// 打开弹幕悬浮窗。
 pub fn show_float_window(room_id: &str, title: &str, demo: bool) {
-    let (x, y) = center_position(400, 600);
+    let config = bilibili_core::config::load();
+    // 上次的窗口尺寸（逻辑像素），钳到最小尺寸
+    let (logical_w, logical_h) = config
+        .window
+        .as_ref()
+        .map(|w| (w.width.max(250), w.height.max(300)))
+        .unwrap_or((400, 600));
+    // 位置仍在可见工作区内就用上次的位置，否则居中
+    let (x, y) = config
+        .window
+        .as_ref()
+        .and_then(|w| {
+            bilibili_ui::window::restore_rect_if_visible(w.x, w.y, logical_w, logical_h)
+        })
+        .map(|(x, y, _, _)| (x, y))
+        .unwrap_or_else(|| center_position(logical_w, logical_h));
+
     let cookie = with_app(|app| app.cookie.clone());
 
     let (tx, rx) = std::sync::mpsc::channel();
     let mut client = DanmuClient::new(room_id, &cookie, tx);
     client.start();
 
+    let mut delegate = FloatDelegate::new(
+        room_id.to_string(),
+        title.to_string(),
+        demo,
+        rx,
+    );
+    delegate.apply_config(&config);
+
     let window = Window::new(
-        Box::new(FloatDelegate::new(
-            room_id.to_string(),
-            title.to_string(),
-            demo,
-            rx,
-        )),
+        Box::new(delegate),
         bilibili_ui::window::WindowOptions {
             title: format!("哔哩哔哩弹幕悬浮窗 - {}", title),
-            width: 400,
-            height: 600,
+            width: logical_w,
+            height: logical_h,
             x,
             y,
-            topmost: true,
+            topmost: config.topmost,
             taskbar: true,
             visible: true,
             min_width: 250,
@@ -257,6 +309,9 @@ pub fn show_float_window(room_id: &str, title: &str, demo: bool) {
 
     match window {
         Some(window) => {
+            if config.opacity < 100 {
+                window.set_opacity(config.opacity as f32 / 100.0);
+            }
             // 先换上新窗口 / 新连接，再把旧的收尾（借用区外销毁）
             let (old_float, old_client, old_dialogs) = with_app(|app| {
                 let old_float = app.float.replace(window);

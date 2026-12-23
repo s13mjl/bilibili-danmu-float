@@ -69,6 +69,7 @@ impl DanmuItem {
 
 /// 弹幕悬浮窗。
 pub struct FloatDelegate {
+    room_id: String,
     room_title: String,
     items: Vec<DanmuItem>,
     danmu_count: u32,
@@ -100,16 +101,21 @@ pub struct FloatDelegate {
     events: std::sync::mpsc::Receiver<DanmuEvent>,
     /// 是否在列表里显示礼物 / 醒目留言 / 上舰 / 进场（默认只显示弹幕）。
     show_rich: bool,
+    /// 是否置顶。
+    topmost: bool,
+    /// 本次鼠标交互（拖动 / 缩放窗口）结束后需要保存配置。
+    save_on_mouse_up: bool,
 }
 
 impl FloatDelegate {
     pub fn new(
-        _room_id: String,
+        room_id: String,
         room_title: String,
         demo: bool,
         events: std::sync::mpsc::Receiver<DanmuEvent>,
     ) -> Self {
         let mut delegate = FloatDelegate {
+            room_id,
             room_title,
             items: Vec::new(),
             danmu_count: 0,
@@ -134,6 +140,8 @@ impl FloatDelegate {
             login_prompted: false,
             events,
             show_rich: false,
+            topmost: true,
+            save_on_mouse_up: false,
         };
 
         if demo {
@@ -155,6 +163,42 @@ impl FloatDelegate {
         }
 
         delegate
+    }
+
+    /// 应用启动时保存的配置（透明度 / 置顶 / 富事件开关）。
+    pub fn apply_config(&mut self, config: &bilibili_core::config::Config) {
+        self.opacity = config.opacity.clamp(theme::OPACITY_MIN, theme::OPACITY_MAX);
+        self.topmost = config.topmost;
+        self.show_rich = config.show_rich;
+    }
+
+    /// 把当前窗口状态写回配置文件（保留其他字段）。
+    fn save_config_now(&self) {
+        // 单元测试会创建临时窗口，不能覆盖用户真实配置
+        if cfg!(test) {
+            return;
+        }
+        let mut config = bilibili_core::config::load();
+        config.room_id = self.room_id.clone();
+        config.room_title = self.room_title.clone();
+        if let Some(hwnd) = self.hwnd {
+            let mut rect = windows::Win32::Foundation::RECT::default();
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rect);
+            }
+            if rect.right > rect.left && rect.bottom > rect.top {
+                config.window = Some(bilibili_core::config::WindowConfig {
+                    x: rect.left,
+                    y: rect.top,
+                    width: window_width(hwnd),
+                    height: window_height(hwnd),
+                });
+            }
+        }
+        config.opacity = self.opacity;
+        config.topmost = self.topmost;
+        config.show_rich = self.show_rich;
+        let _ = bilibili_core::config::save(&config);
     }
 
     fn redraw(&self) {
@@ -378,7 +422,8 @@ impl FloatDelegate {
     }
 
     /// 关闭到托盘。
-    fn hide_to_tray(&self) {
+    fn hide_to_tray(&mut self) {
+        self.save_config_now();
         if let Some(hwnd) = self.hwnd {
             // 隐藏后停掉定时器：事件留在通道里，恢复显示时再统一消费补一帧
             bilibili_ui::window::stop_timer(hwnd, 1);
@@ -555,6 +600,7 @@ impl Delegate for FloatDelegate {
         }
 
         bilibili_ui::window::start_timer(ctx.hwnd, 1, 50);
+        self.save_config_now();
     }
 
     fn paint(&mut self, ctx: &mut PaintContext) {
@@ -630,11 +676,13 @@ impl Delegate for FloatDelegate {
 
         // 缩放区（四个角 + 四条边）
         if self.resize_zone(x, y) != ResizeDirection::None {
+            self.save_on_mouse_up = true;
             return MouseAction::Resize;
         }
 
         // 标题栏拖动
         if y < theme::TITLE_BAR_HEIGHT {
+            self.save_on_mouse_up = true;
             return MouseAction::Drag;
         }
 
@@ -671,8 +719,14 @@ impl Delegate for FloatDelegate {
     }
 
     fn mouse_up(&mut self, _x: i32, _y: i32) {
+        let should_save = self.save_on_mouse_up || self.dragging_slider;
         self.dragging_slider = false;
         self.dragging_scrollbar = false;
+        self.save_on_mouse_up = false;
+        if should_save {
+            // 拖动 / 缩放 / 调透明度松手后保存位置、尺寸与透明度
+            self.save_config_now();
+        }
     }
 
     fn wheel(&mut self, delta: i32) {
@@ -722,6 +776,7 @@ impl Delegate for FloatDelegate {
                 self.redraw();
             }
             CMD_QUIT => {
+                self.save_config_now();
                 // 取出来在借用区外停掉，避免在全局状态借用期间 join 线程
                 let client = app::with_app(|state| state.client.take());
                 if let Some(mut client) = client {

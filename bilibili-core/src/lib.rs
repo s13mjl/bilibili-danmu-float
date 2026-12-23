@@ -15,6 +15,7 @@
 //! UI 部分在 `bilibili-ui` crate 中用 Win32 GDI 自绘。
 
 pub mod api;
+pub mod config;
 pub mod cookie_store;
 pub mod danmu_client;
 pub mod edge_login;

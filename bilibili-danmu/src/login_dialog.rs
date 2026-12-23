@@ -19,9 +19,32 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-/// 对话框高度（三个按钮一直都在，所以是固定值）。
+/// 本机存有可用 cookie 且记得上次直播间时，返回 (房间号, 标题)。
+fn saved_continue_room() -> Option<(String, String)> {
+    let saved = cookie_store::load_cookie()?;
+    if !cookie_store::is_usable(&saved) {
+        return None;
+    }
+    let config = bilibili_core::config::load();
+    let room_id = config.room_id.trim().to_string();
+    if room_id.is_empty() {
+        return None;
+    }
+    let title = if config.room_title.trim().is_empty() {
+        format!("直播间 {}", room_id)
+    } else {
+        config.room_title.trim().to_string()
+    };
+    Some((room_id, title))
+}
+
+/// 对话框高度（有「继续上次直播间」入口时多一个按钮的高度）。
 pub fn dialog_height() -> i32 {
-    360
+    if saved_continue_room().is_some() {
+        410
+    } else {
+        360
+    }
 }
 
 /// 登录线程发回主线程的消息。
@@ -34,6 +57,8 @@ enum LoginMsg {
 /// 按钮种类。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Button {
+    /// 继续上次直播间。
+    Continue,
     /// 使用本地已保存的 cookie。
     Cookie,
     /// Edge 一键登录。
@@ -55,6 +80,8 @@ pub struct LoginDelegate {
     /// 存着的 cookie 是否还能用。
     cookie_usable: bool,
     /// 三个按钮的位置。
+    continue_room: Option<(String, String)>,
+    continue_rect: (i32, i32, i32, i32),
     cookie_rect: (i32, i32, i32, i32),
     edge_rect: (i32, i32, i32, i32),
     manual_rect: (i32, i32, i32, i32),
@@ -81,11 +108,14 @@ impl LoginDelegate {
             .map(cookie_store::is_usable)
             .unwrap_or(false);
 
+        let continue_room = saved_continue_room();
         LoginDelegate {
             status: "准备就绪".to_string(),
             status_color: theme::MUTED,
             has_cookie,
             cookie_usable,
+            continue_room,
+            continue_rect: (0, 0, 0, 0),
             cookie_rect: (0, 0, 0, 0),
             edge_rect: (0, 0, 0, 0),
             manual_rect: (0, 0, 0, 0),
@@ -123,6 +153,25 @@ impl LoginDelegate {
         };
         app::with_app(|state| state.cookie = cookie);
         app::show_room_input();
+    }
+
+    /// 用已保存的 cookie 直接打开上次的直播间。
+    fn login_with_continue(&mut self) {
+        let Some((room_id, title)) = self.continue_room.clone() else {
+            return;
+        };
+        let cookie = match cookie_store::load_cookie() {
+            Some(cookie) if cookie_store::is_usable(&cookie) => cookie,
+            _ => {
+                self.continue_room = None;
+                self.has_cookie = false;
+                self.cookie_usable = false;
+                self.set_status("本地登录已失效，请重新登录", theme::CLOSE_HOVER);
+                return;
+            }
+        };
+        app::with_app(|state| state.cookie = cookie);
+        app::show_float_window(&room_id, &title, false);
     }
     /// 取消正在进行的 Edge 登录。
     fn cancel_login(&mut self) {
@@ -313,11 +362,25 @@ impl Delegate for LoginDelegate {
             self.status_color,
         );
 
-        // 按钮（竖排，三个一直都在）
+        // 按钮（竖排；有上次直播间时最上面多一个「继续上次直播间」）
         let button_spec = FontSpec::new(13, false, theme::FONT_FAMILY);
         let button_height = 40;
         let button_gap = 10;
         let mut button_y = tip_y + 40;
+
+        let continue_label = self.continue_room.as_ref().map(|(_, title)| {
+            let mut label: String = format!("继续上次直播间：{}", title);
+            if label.chars().count() > 18 {
+                label = label.chars().take(17).collect::<String>() + "…";
+            }
+            label
+        });
+        if let Some(label) = &continue_label {
+            self.continue_rect = measure_button(ctx, &button_spec, label, width, button_y);
+            button_y += button_height + button_gap;
+        } else {
+            self.continue_rect = (0, 0, 0, 0);
+        }
 
         let cookie_label = "使用已存放的 cookie 登录";
         self.cookie_rect = measure_button(ctx, &button_spec, cookie_label, width, button_y);
@@ -339,6 +402,19 @@ impl Delegate for LoginDelegate {
         };
         self.manual_rect = measure_button(ctx, &button_spec, manual_label, width, button_y);
         button_y += button_height + button_gap;
+
+        if let Some(label) = &continue_label {
+            draw_button(
+                ctx,
+                self.continue_rect,
+                label,
+                &button_spec,
+                ButtonStyle::Primary,
+                self.hover == Some(Button::Continue),
+                self.pressed == Some(Button::Continue),
+                true,
+            );
+        }
 
         // 这个按钮一直按正常按钮画：置灰的话用户会以为没有这个功能。
         // 本机没存过 / 存的是失效 cookie 时，点了会给出对应提示。
@@ -401,6 +477,11 @@ impl Delegate for LoginDelegate {
             }
             return MouseAction::None;
         }
+        if self.continue_room.is_some() && hit(self.continue_rect, x, y) {
+            self.pressed = Some(Button::Continue);
+            self.redraw();
+            return MouseAction::None;
+        }
         // 已存放 cookie 的按钮一直可点：没有 / 失效时点了会给出说明
         if hit(self.cookie_rect, x, y) {
             self.pressed = Some(Button::Cookie);
@@ -432,6 +513,10 @@ impl Delegate for LoginDelegate {
         let pressed = self.pressed;
         self.pressed = None;
         match pressed {
+            Some(Button::Continue) if hit(self.continue_rect, x, y) => {
+                self.login_with_continue();
+                return;
+            }
             Some(Button::Cookie) if hit(self.cookie_rect, x, y) => {
                 self.login_with_saved_cookie();
                 return;
@@ -461,6 +546,8 @@ impl Delegate for LoginDelegate {
         let mut hover = None;
         if hit(self.close_rect, x, y) {
             hover = Some(Button::Close);
+        } else if self.continue_room.is_some() && hit(self.continue_rect, x, y) {
+            hover = Some(Button::Continue);
         } else if hit(self.cookie_rect, x, y) {
             hover = Some(Button::Cookie);
         } else if hit(self.edge_rect, x, y) {
@@ -640,13 +727,14 @@ mod tests {
 
     /// 渲染一次登录框。
     fn render(delegate: &mut LoginDelegate) -> Canvas {
-        let mut canvas = Canvas::new(460, 360);
-        let mut renderer = TextRenderer::new(460, 360).unwrap();
+        let (w, h) = (460, dialog_height());
+        let mut canvas = Canvas::new(w, h);
+        let mut renderer = TextRenderer::new(w, h).unwrap();
         let mut ctx = PaintContext {
             canvas: &mut canvas,
             text: &mut renderer,
-            width: 460,
-            height: 360,
+            width: w,
+            height: h,
         };
         delegate.paint(&mut ctx);
         canvas
@@ -706,7 +794,7 @@ mod tests {
         // 三个按钮从上到下依次排开，互不重叠
         assert!(delegate.cookie_rect.1 < delegate.edge_rect.1);
         assert!(delegate.edge_rect.1 < delegate.manual_rect.1);
-        assert!(delegate.manual_rect.1 + delegate.manual_rect.3 <= 360);
+        assert!(delegate.manual_rect.1 + delegate.manual_rect.3 <= dialog_height());
 
         let path = std::env::temp_dir().join("login-layout.bmp");
         dump_bmp(&canvas, path.to_str().unwrap());

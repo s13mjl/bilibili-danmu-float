@@ -30,7 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetCursorPos, GetMessageW,
     SetForegroundWindow, SetCursor,
-    GetWindowLongPtrW, GetWindowRect, LoadCursorW, MessageBoxW, PostQuitMessage, RegisterClassExW,
+    GetWindowLongPtrW, GetWindowRect, IsIconic, LoadCursorW, MessageBoxW, PostQuitMessage, RegisterClassExW,
     SendMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
     UpdateLayeredWindow, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HWND_NOTOPMOST,
     HWND_TOPMOST, IDC_ARROW, IDC_IBEAM, MESSAGEBOX_STYLE, MINMAXINFO, MSG, SW_HIDE, SW_MINIMIZE, SW_SHOW,
@@ -336,6 +336,26 @@ pub fn rect_visible_on_any_monitor(x: i32, y: i32, width: i32, height: i32) -> b
             && rect.right > work.left
             && rect.top < work.bottom
             && title_bottom > work.top
+    }
+}
+
+/// 校验保存的窗口位置是否仍在可见工作区内；可见时返回物理矩形 `(x, y, w, h)`。
+pub fn restore_rect_if_visible(
+    x: i32,
+    y: i32,
+    logical_width: i32,
+    logical_height: i32,
+) -> Option<(i32, i32, i32, i32)> {
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let scale = monitor_scale(monitor);
+        let phys_w = logical_to_px(logical_width, scale);
+        let phys_h = logical_to_px(logical_height, scale);
+        if rect_visible_on_any_monitor(x, y, phys_w, phys_h) {
+            Some((x, y, phys_w, phys_h))
+        } else {
+            None
+        }
     }
 }
 
@@ -1749,6 +1769,29 @@ fn force_focus(hwnd: HWND) {
     unsafe {
         let _ = SetForegroundWindow(hwnd);
         let _ = SetFocus(Some(hwnd));
+    }
+}
+
+/// 把已存在的悬浮窗（所有窗口）唤到前台：单实例时第二次启动用。
+pub fn bring_windows_to_front() {
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, SW_RESTORE};
+
+    let class = to_wide("BilibiliFloatWindow");
+    unsafe {
+        let mut previous: Option<HWND> = None;
+        loop {
+            let hwnd = match FindWindowExW(None, previous, PCWSTR(class.as_ptr()), PCWSTR::null()) {
+                Ok(h) if !h.0.is_null() => h,
+                _ => break,
+            };
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            } else {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
+            let _ = SetForegroundWindow(hwnd);
+            previous = Some(hwnd);
+        }
     }
 }
 
