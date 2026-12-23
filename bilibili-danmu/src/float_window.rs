@@ -29,6 +29,13 @@ const CMD_HIDE: u32 = 1002;
 const CMD_CLEAR: u32 = 1003;
 const CMD_QUIT: u32 = 1004;
 const CMD_RICH: u32 = 1005;
+const CMD_LOCK: u32 = 1006;
+const CMD_SWITCH_ROOM: u32 = 1007;
+const CMD_PAUSE: u32 = 1008;
+const CMD_TOPMOST: u32 = 1009;
+
+/// 全局热键编号：Ctrl+Alt+L 切换鼠标穿透。
+pub(crate) const HOTKEY_LOCK_ID: u32 = 1;
 
 /// 最大保留弹幕条数。
 const MAX_ITEMS: usize = 200;
@@ -105,6 +112,11 @@ pub struct FloatDelegate {
     topmost: bool,
     /// 本次鼠标交互（拖动 / 缩放窗口）结束后需要保存配置。
     save_on_mouse_up: bool,
+    /// 鼠标穿透锁定状态。
+    locked: bool,
+    /// 暂停滚动：新弹幕先攒着，恢复时一起插入列表顶部。
+    paused: bool,
+    paused_queue: Vec<(String, String, Color)>,
 }
 
 impl FloatDelegate {
@@ -142,6 +154,9 @@ impl FloatDelegate {
             show_rich: false,
             topmost: true,
             save_on_mouse_up: false,
+            locked: false,
+            paused: false,
+            paused_queue: Vec::new(),
         };
 
         if demo {
@@ -285,12 +300,63 @@ impl FloatDelegate {
 
     /// 追加一条弹幕。
     fn push_danmu(&mut self, username: String, text: String, color: Color) {
+        if self.paused {
+            // 暂停滚动：照常接收并计数，弹幕先排队，恢复时再插入列表
+            self.danmu_count += 1;
+            self.paused_queue.push((username, text, color));
+            if self.paused_queue.len() > MAX_ITEMS {
+                self.paused_queue.remove(0);
+            }
+            return;
+        }
+        self.insert_item(username, text, color);
+        self.danmu_count += 1;
+    }
+
+    fn insert_item(&mut self, username: String, text: String, color: Color) {
         self.items.insert(0, DanmuItem::new(username, text, color));
         while self.items.len() > MAX_ITEMS {
             self.items.pop();
         }
-        self.danmu_count += 1;
         self.dirty_layout = true;
+    }
+
+    /// 暂停 / 继续滚动。
+    fn set_paused(&mut self, paused: bool) {
+        if paused == self.paused {
+            return;
+        }
+        if paused {
+            self.paused = true;
+            return;
+        }
+        self.paused = false;
+        // 恢复滚动：把暂停期间攒下的弹幕按到达顺序插回列表顶部
+        let queued = std::mem::take(&mut self.paused_queue);
+        for (username, text, color) in queued {
+            self.insert_item(username, text, color);
+        }
+        self.redraw();
+    }
+
+    /// 切换鼠标穿透锁定。
+    fn set_locked(&mut self, locked: bool) {
+        self.locked = locked;
+        if let Some(hwnd) = self.hwnd {
+            bilibili_ui::window::set_click_through(hwnd, locked);
+        }
+        if locked {
+            self.hot = None;
+            self.hover_item = None;
+            self.dragging_slider = false;
+            self.dragging_scrollbar = false;
+            if let Some(tray) = &self.tray {
+                tray.show_balloon(
+                    "哔哩哔哩弹幕悬浮窗",
+                    "已锁定鼠标穿透，按 Ctrl+Alt+L 或托盘菜单解锁",
+                );
+            }
+        }
     }
 
     /// 清空弹幕。
@@ -415,7 +481,19 @@ impl FloatDelegate {
         menu.add_item(CMD_HIDE, "隐藏");
         menu.add_separator();
         menu.add_item(CMD_CLEAR, "清空弹幕");
+        menu.add_check_item(CMD_PAUSE, "暂停滚动", self.paused);
         menu.add_check_item(CMD_RICH, "显示礼物 / 醒目留言", self.show_rich);
+        menu.add_check_item(CMD_TOPMOST, "始终置顶", self.topmost);
+        menu.add_item(
+            CMD_LOCK,
+            if self.locked {
+                "解锁（关闭鼠标穿透）"
+            } else {
+                "锁定（鼠标穿透）"
+            },
+        );
+        menu.add_separator();
+        menu.add_item(CMD_SWITCH_ROOM, "切换直播间...");
         menu.add_separator();
         menu.add_item(CMD_QUIT, "退出");
         menu.show(hwnd);
@@ -600,6 +678,18 @@ impl Delegate for FloatDelegate {
         }
 
         bilibili_ui::window::start_timer(ctx.hwnd, 1, 50);
+        // 全局热键 Ctrl+Alt+L：切换鼠标穿透（锁定时窗口点不到，必须留热键 / 托盘入口）
+        let registered = unsafe {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{
+                RegisterHotKey, MOD_ALT, MOD_CONTROL,
+            };
+            RegisterHotKey(Some(ctx.hwnd), HOTKEY_LOCK_ID as i32, MOD_CONTROL | MOD_ALT, 0x4C).is_ok()
+        };
+        if !registered {
+            bilibili_core::log::log(
+                "全局热键 Ctrl+Alt+L 注册失败（可能被占用），可用托盘菜单切换鼠标穿透",
+            );
+        }
         self.save_config_now();
     }
 
@@ -773,7 +863,26 @@ impl Delegate for FloatDelegate {
             CMD_CLEAR => self.clear_danmu(),
             CMD_RICH => {
                 self.show_rich = !self.show_rich;
+                self.save_config_now();
                 self.redraw();
+            }
+            CMD_PAUSE => {
+                let paused = !self.paused;
+                self.set_paused(paused);
+            }
+            CMD_TOPMOST => {
+                self.topmost = !self.topmost;
+                if let Some(hwnd) = self.hwnd {
+                    bilibili_ui::window::set_window_topmost(hwnd, self.topmost);
+                }
+                self.save_config_now();
+            }
+            CMD_LOCK => {
+                let locked = !self.locked;
+                self.set_locked(locked);
+            }
+            CMD_SWITCH_ROOM => {
+                app::switch_room();
             }
             CMD_QUIT => {
                 self.save_config_now();
@@ -814,6 +923,13 @@ impl Delegate for FloatDelegate {
         self.resize_zone(x, y)
     }
 
+    fn hotkey(&mut self, id: u32) {
+        if id == HOTKEY_LOCK_ID {
+            let locked = !self.locked;
+            self.set_locked(locked);
+        }
+    }
+
     fn timer(&mut self) {
         self.pump_events();
     }
@@ -826,6 +942,14 @@ impl Delegate for FloatDelegate {
 
     fn resized(&mut self, _width: i32, _height: i32) {
         self.dirty_layout = true;
+    }
+}
+
+impl Drop for FloatDelegate {
+    fn drop(&mut self) {
+        if let Some(hwnd) = self.hwnd {
+            bilibili_ui::window::unregister_hotkey(hwnd, HOTKEY_LOCK_ID as i32);
+        }
     }
 }
 
@@ -1269,6 +1393,75 @@ mod slider_tests {
         assert_eq!(delegate.items.len(), 2);
         assert!(delegate.items[0].text.contains("醒目留言"));
         assert!(delegate.items[1].text.contains("辣条"));
+    }
+
+    /// 暂停滚动：新弹幕先排队，继续后再插入顶部。
+    #[test]
+    fn pause_queues_danmu_until_resumed() {
+        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
+        delegate.set_paused(true);
+        delegate.handle_live_event(LiveEvent::Danmu {
+            username: "a".to_string(),
+            text: "1".to_string(),
+            color: "#ffffff".to_string(),
+        });
+        delegate.handle_live_event(LiveEvent::Danmu {
+            username: "b".to_string(),
+            text: "2".to_string(),
+            color: "#ffffff".to_string(),
+        });
+        assert!(delegate.items.is_empty(), "暂停时列表不应变化");
+        assert_eq!(delegate.danmu_count, 2, "暂停时仍应计数");
+
+        delegate.set_paused(false);
+        assert_eq!(delegate.items.len(), 2);
+        assert_eq!(delegate.items[0].text, "2");
+        assert_eq!(delegate.items[1].text, "1");
+    }
+
+    /// 热键切换鼠标穿透：锁定时窗口加上 WS_EX_TRANSPARENT，解锁后去掉。
+    #[test]
+    fn hotkey_toggles_click_through_style() {
+        use bilibili_ui::window::{Window, WindowOptions};
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GWL_EXSTYLE, WS_EX_TRANSPARENT};
+
+        let window = Window::new(
+            Box::new(FloatDelegate::new(
+                "1".to_string(),
+                "测试".to_string(),
+                false,
+                test_events(),
+            )),
+            WindowOptions {
+                title: "probe".to_string(),
+                width: 400,
+                height: 600,
+                x: 0,
+                y: 0,
+                topmost: false,
+                taskbar: false,
+                visible: false,
+                min_width: 250,
+                min_height: 300,
+                resize_border: 0,
+            },
+        )
+        .expect("window");
+
+        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
+        delegate.hwnd = Some(window.hwnd);
+        let mask = WS_EX_TRANSPARENT.0 as isize;
+        let ex = || unsafe { GetWindowLongPtrW(window.hwnd, GWL_EXSTYLE) };
+        assert_eq!(ex() & mask, 0);
+
+        delegate.hotkey(HOTKEY_LOCK_ID);
+        assert!(delegate.locked);
+        assert_ne!(ex() & mask, 0, "锁定时应加上 WS_EX_TRANSPARENT");
+
+        delegate.hotkey(HOTKEY_LOCK_ID);
+        assert!(!delegate.locked);
+        assert_eq!(ex() & mask, 0, "解锁后应去掉 WS_EX_TRANSPARENT");
+        window.destroy();
     }
 
     /// 隐藏 / 最小化时弹幕照收，但不能向窗口请求重绘。

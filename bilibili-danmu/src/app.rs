@@ -255,6 +255,18 @@ pub fn show_room_input() {
     }
 }
 
+/// 托盘「切换直播间…」：先收掉旧悬浮窗与旧连接，再打开房间输入框。
+pub fn switch_room() {
+    let (old_float, old_client) = with_app(|app| (app.float.take(), app.client.take()));
+    if let Some(old) = old_float {
+        old.destroy();
+    }
+    if let Some(mut client) = old_client {
+        client.stop();
+    }
+    show_room_input();
+}
+
 /// 打开弹幕悬浮窗。
 pub fn show_float_window(room_id: &str, title: &str, demo: bool) {
     let config = bilibili_core::config::load();
@@ -287,6 +299,12 @@ pub fn show_float_window(room_id: &str, title: &str, demo: bool) {
         rx,
     );
     delegate.apply_config(&config);
+
+    // 新窗口创建时要注册全局热键；先把旧窗口占用的热键注销掉
+    let old_hotkey_hwnd = with_app(|app| app.float.map(|w| w.hwnd));
+    if let Some(h) = old_hotkey_hwnd {
+        bilibili_ui::window::unregister_hotkey(h, crate::float_window::HOTKEY_LOCK_ID as i32);
+    }
 
     let window = Window::new(
         Box::new(delegate),

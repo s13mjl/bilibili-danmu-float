@@ -37,7 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, ULW_ALPHA,
     IDYES, MB_ICONQUESTION, MB_YESNO, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP,
     WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETICON, WM_SIZE,
     WM_TIMER, WM_CREATE, WM_CHAR, WM_IME_CHAR, WM_MOUSEACTIVATE, MA_ACTIVATE, WNDCLASSEXW,
     HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
@@ -150,6 +150,8 @@ pub trait Delegate {
     fn command(&mut self, _id: u32, _code: u32) {}
     /// 托盘图标回调（事件见 WM_TRAY_*）。
     fn tray_notify(&mut self, _event: u32) {}
+    /// 全局热键触发（id 为 RegisterHotKey 时传入的编号）。
+    fn hotkey(&mut self, _id: u32) {}
     /// 定时器。
     fn timer(&mut self) {}
     /// 关闭请求，返回 false 表示阻止关闭。
@@ -619,17 +621,7 @@ impl Window {
 
     /// 设置置顶状态。
     pub fn set_topmost(&self, topmost: bool) {
-        unsafe {
-            let _ = SetWindowPos(
-                self.hwnd,
-                Some(if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST }),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
-        }
+        set_window_topmost(self.hwnd, topmost);
     }
 
     /// 显示 / 隐藏。
@@ -1097,6 +1089,10 @@ unsafe extern "system" fn window_proc(
         WM_TRAY_NOTIFY => {
             let event = (lparam.0 & 0xffff) as u32;
             with_delegate(key, |delegate| delegate.tray_notify(event));
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            with_delegate(key, |delegate| delegate.hotkey(wparam.0 as u32));
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
@@ -1634,6 +1630,40 @@ mod resize_tests {
             resize_rect(ResizeDirection::BottomRight, (100, 100, 400, 600), -600, -900, (250, 300));
         assert_eq!((left, top), (100, 100), "拖右下角时左上角不能被移动");
         assert_eq!((width, height), (250, 300), "尺寸应该夹在最小值");
+    }
+}
+
+/// 设置窗口置顶状态。
+pub fn set_window_topmost(hwnd: HWND, topmost: bool) {
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST }),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+
+/// 设置窗口是否鼠标穿透（点击、滚轮都落到下层窗口）。
+pub fn set_click_through(hwnd: HWND, enabled: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, WS_EX_TRANSPARENT};
+
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let mask = WS_EX_TRANSPARENT.0 as isize;
+        let ex = if enabled { ex | mask } else { ex & !mask };
+        let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+    }
+}
+
+/// 注销全局热键。
+pub fn unregister_hotkey(hwnd: HWND, id: i32) {
+    unsafe {
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(hwnd), id);
     }
 }
 
