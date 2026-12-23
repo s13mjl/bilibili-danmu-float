@@ -39,7 +39,7 @@ const LANG_EN_US: u16 = 0x0409;
 /// 应用清单：声明 PerMonitorV2 DPI 感知、asInvoker、支持 Windows 10/11。
 const MANIFEST_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="BilibiliDanmuFloat" version="1.0.0.0" processorArchitecture="*"/>
+  <assemblyIdentity type="win32" name="BilibiliDanmuFloat" version="1.0.1.0" processorArchitecture="*"/>
   <description>Bilibili live danmu floating window</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
