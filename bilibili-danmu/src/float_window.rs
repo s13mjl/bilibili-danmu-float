@@ -6,7 +6,7 @@
 
 use crate::app;
 use crate::login_dialog::hit;
-use bilibili_core::danmu_client::DanmuEvent;
+use bilibili_core::danmu_client::{DanmuEvent, RetryKind};
 use bilibili_ui::canvas::Color;
 use bilibili_ui::text::{FontSpec, TextRenderer};
 use bilibili_ui::theme;
@@ -364,53 +364,93 @@ impl FloatDelegate {
     }
 
     /// 从弹幕通道取事件。
+    ///
+    /// 先在借用区里把事件取出来，离开 `with_app` 之后再处理：处理过程中
+    /// 可能弹登录框（`show_login` 会再次访问全局状态），在借用区里重入
+    /// `RefCell::borrow_mut` 会直接 panic。
     fn pump_events(&mut self) {
-        let mut changed = false;
-        app::with_app(|state| {
-            if let Some(rx) = &state.events {
-                while let Ok(event) = rx.try_recv() {
-                    match event {
-                        DanmuEvent::Status(text) => {
-                            changed = true;
-                            // cookie 失效 / 连不上时，清掉本地 cookie 并提示重新登录，
-                            // 免得下次启动继续拿一个失效的 cookie 干等
-                            if is_login_failure(&text) && !self.login_prompted {
-                                self.login_prompted = true;
-                                bilibili_core::cookie_store::clear_cookie();
-                                self.status = "登录已失效，请重新扫码登录".to_string();
-                                app::show_login();
-                            }
-                            status_update(&mut self.status, text);
-                        }
-                        DanmuEvent::Danmu {
-                            username,
-                            text,
-                            color,
-                        } => {
-                            changed = true;
-                            let color = Color::from_hex(&color).unwrap_or(theme::BLUE);
-                            self.push_danmu(username, text, color);
-                        }
-                    }
-                }
-            }
+        let events: Vec<DanmuEvent> = app::with_app(|state| {
+            state
+                .events
+                .as_ref()
+                .map(|rx| rx.try_iter().collect())
+                .unwrap_or_default()
         });
-        if changed {
-            self.redraw();
+        if events.is_empty() {
+            return;
+        }
+
+        let mut need_relogin = false;
+        for event in events {
+            if self.handle_event(event) {
+                need_relogin = true;
+            }
+        }
+
+        // 只有明确的鉴权失败才清本地 cookie 并提示重新登录；
+        // 网络抖动 / 重试类状态不动 cookie。
+        if need_relogin && !self.login_prompted {
+            self.login_prompted = true;
+            bilibili_core::cookie_store::clear_cookie();
+            self.status = "登录已失效，请重新扫码登录".to_string();
+            app::show_login();
+        }
+        self.redraw();
+    }
+
+    /// 处理单条事件，返回是否表示「登录态已失效，需要重新登录」。
+    fn handle_event(&mut self, event: DanmuEvent) -> bool {
+        match event {
+            DanmuEvent::Status(text) => {
+                self.status = text;
+                false
+            }
+            DanmuEvent::Retrying {
+                kind,
+                attempt,
+                max,
+                wait_secs,
+            } => {
+                self.status = retry_status(kind, attempt, max, wait_secs);
+                false
+            }
+            DanmuEvent::Connected => {
+                self.status = "已连接".to_string();
+                false
+            }
+            DanmuEvent::Disconnected => {
+                self.status = "连接已断开".to_string();
+                false
+            }
+            DanmuEvent::AuthFailed { reason } => {
+                self.status = reason;
+                true
+            }
+            DanmuEvent::GaveUp { reason } => {
+                self.status = reason;
+                false
+            }
+            DanmuEvent::Danmu {
+                username,
+                text,
+                color,
+            } => {
+                let color = Color::from_hex(&color).unwrap_or(theme::BLUE);
+                self.push_danmu(username, text, color);
+                false
+            }
         }
     }
 }
 
-fn status_update(slot: &mut String, text: String) {
-    *slot = text;
-}
-
-/// 状态文案是否表示「登录态失效 / 连不上」。
-fn is_login_failure(text: &str) -> bool {
-    text.contains("连接失败")
-        || text.contains("Cookie中缺")
-        || text.contains("获取失败")
-        || text.contains("登录")
+/// 重试类事件对应的状态文案。
+fn retry_status(kind: RetryKind, attempt: u32, max: u32, wait_secs: u64) -> String {
+    let what = match kind {
+        RetryKind::FetchInfo => "获取失败",
+        RetryKind::NoServer => "无可用服务器",
+        RetryKind::AllServersFailed => "所有服务器连接失败",
+    };
+    format!("{}，{}秒后重试 ({}/{})", what, wait_secs, attempt, max)
 }
 
 impl Delegate for FloatDelegate {
@@ -1013,6 +1053,69 @@ mod slider_tests {
     use bilibili_ui::canvas::Canvas;
     use bilibili_ui::text::TextRenderer;
     use bilibili_ui::window::{InputContext, PaintContext};
+
+    /// 只有明确的鉴权失败才需要重新登录；网络重试 / 放弃连接都不能清 cookie。
+    #[test]
+    fn only_auth_failure_requires_relogin() {
+        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false);
+
+        assert!(!delegate.handle_event(DanmuEvent::Status("正在登录".to_string())));
+        assert!(!delegate.handle_event(DanmuEvent::Retrying {
+            kind: RetryKind::FetchInfo,
+            attempt: 1,
+            max: 3,
+            wait_secs: 5,
+        }));
+        assert_eq!(delegate.status, "获取失败，5秒后重试 (1/3)");
+        assert!(!delegate.login_prompted);
+
+        assert!(!delegate.handle_event(DanmuEvent::Retrying {
+            kind: RetryKind::AllServersFailed,
+            attempt: 2,
+            max: 3,
+            wait_secs: 10,
+        }));
+        assert_eq!(delegate.status, "所有服务器连接失败，10秒后重试 (2/3)");
+
+        assert!(!delegate.handle_event(DanmuEvent::GaveUp {
+            reason: "连接失败：请检查房间号或网络".to_string(),
+        }));
+        assert!(!delegate.login_prompted);
+
+        assert!(delegate.handle_event(DanmuEvent::AuthFailed {
+            reason: "认证失败: {\"code\":-101}".to_string(),
+        }));
+    }
+
+    /// 用通道注入事件，`pump_events` 不应在借用区内重入全局状态导致 panic。
+    #[test]
+    fn pump_events_handles_retrying_without_panicking() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        app::with_app(|state| {
+            state.events = Some(rx);
+        });
+        tx.send(DanmuEvent::Retrying {
+            kind: RetryKind::FetchInfo,
+            attempt: 1,
+            max: 3,
+            wait_secs: 5,
+        })
+        .unwrap();
+        tx.send(DanmuEvent::Danmu {
+            username: "u".to_string(),
+            text: "hi".to_string(),
+            color: "#ffffff".to_string(),
+        })
+        .unwrap();
+
+        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false);
+        delegate.pump_events();
+
+        assert_eq!(delegate.status, "获取失败，5秒后重试 (1/3)");
+        assert_eq!(delegate.items.len(), 1);
+        assert!(!delegate.login_prompted);
+        app::with_app(|state| state.events = None);
+    }
 
     /// 渲染一次，再模拟「按下 -> 移动」，看透明度有没有跟着变。
     /// 缩放区：四个角 + 几条边，右边的滚动条那一条不算。

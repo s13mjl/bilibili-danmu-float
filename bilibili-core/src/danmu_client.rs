@@ -17,17 +17,51 @@ use tungstenite::Message;
 /// 最大重连次数。
 pub const MAX_RECONNECT: u32 = 3;
 
+/// 失败重试的原因（结构化事件，判定不再依赖文案）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryKind {
+    /// 获取弹幕服务器信息失败。
+    FetchInfo,
+    /// 服务器列表为空。
+    NoServer,
+    /// 所有服务器都连不上。
+    AllServersFailed,
+}
+
 /// 客户端产生的事件。
 #[derive(Debug, Clone)]
 pub enum DanmuEvent {
-    /// 连接状态变化。
+    /// 过程提示（连接某台服务器等）。
     Status(String),
+    /// 一次尝试失败，等待后重试（网络类问题，不代表登录失效）。
+    Retrying {
+        kind: RetryKind,
+        attempt: u32,
+        max: u32,
+        wait_secs: u64,
+    },
+    /// 已连接并完成认证。
+    Connected,
+    /// 连接断开。
+    Disconnected,
+    /// 明确的鉴权失败（服务端返回非 0 认证码，或本地 cookie 缺少必要字段）。
+    AuthFailed { reason: String },
+    /// 重试次数用尽，放弃连接。
+    GaveUp { reason: String },
     /// 收到一条弹幕。
     Danmu {
         username: String,
         text: String,
         color: String,
     },
+}
+
+/// 单次连接失败的原因。
+enum ConnectError {
+    /// 服务端明确拒绝认证（认证响应 code != 0）。
+    Auth(String),
+    /// 网络 / 协议类错误。
+    Network,
 }
 
 /// 弹幕接收客户端。
@@ -98,8 +132,9 @@ fn run_loop(
     events: Sender<DanmuEvent>,
 ) {
     let mut reconnect_count: u32 = 0;
+    let mut auth_failure: Option<String> = None;
 
-    while running.load(Ordering::SeqCst) && reconnect_count < MAX_RECONNECT {
+    'outer: while running.load(Ordering::SeqCst) && reconnect_count < MAX_RECONNECT {
         emit(&events, DanmuEvent::Status("获取服务器信息...".to_string()));
 
         let info = match api::get_danmu_info(&room_id, &cookie) {
@@ -109,10 +144,12 @@ fn run_loop(
                 if reconnect_count < MAX_RECONNECT {
                     emit(
                         &events,
-                        DanmuEvent::Status(format!(
-                            "获取失败，5秒后重试 ({}/{})",
-                            reconnect_count, MAX_RECONNECT
-                        )),
+                        DanmuEvent::Retrying {
+                            kind: RetryKind::FetchInfo,
+                            attempt: reconnect_count,
+                            max: MAX_RECONNECT,
+                            wait_secs: 5,
+                        },
                     );
                     sleep_interruptible(&running, Duration::from_secs(5));
                 }
@@ -136,10 +173,12 @@ fn run_loop(
             if reconnect_count < MAX_RECONNECT {
                 emit(
                     &events,
-                    DanmuEvent::Status(format!(
-                        "无可用服务器，5秒后重试 ({}/{})",
-                        reconnect_count, MAX_RECONNECT
-                    )),
+                    DanmuEvent::Retrying {
+                        kind: RetryKind::NoServer,
+                        attempt: reconnect_count,
+                        max: MAX_RECONNECT,
+                        wait_secs: 5,
+                    },
                 );
                 sleep_interruptible(&running, Duration::from_secs(5));
             }
@@ -175,7 +214,12 @@ fn run_loop(
                     connected = true;
                     break;
                 }
-                Err(_) => continue,
+                Err(ConnectError::Auth(reason)) => {
+                    // 认证被明确拒绝：换服务器也没用，直接上报鉴权失败
+                    auth_failure = Some(reason);
+                    break 'outer;
+                }
+                Err(ConnectError::Network) => continue,
             }
         }
 
@@ -184,14 +228,25 @@ fn run_loop(
             if reconnect_count < MAX_RECONNECT {
                 emit(
                     &events,
-                    DanmuEvent::Status(format!(
-                        "所有服务器连接失败，10秒后重试 ({}/{})",
-                        reconnect_count, MAX_RECONNECT
-                    )),
+                    DanmuEvent::Retrying {
+                        kind: RetryKind::AllServersFailed,
+                        attempt: reconnect_count,
+                        max: MAX_RECONNECT,
+                        wait_secs: 10,
+                    },
                 );
                 sleep_interruptible(&running, Duration::from_secs(10));
             }
         }
+    }
+
+    if !running.load(Ordering::SeqCst) {
+        return;
+    }
+
+    if let Some(reason) = auth_failure {
+        emit(&events, DanmuEvent::AuthFailed { reason });
+        return;
     }
 
     // 重连次数耗尽
@@ -199,17 +254,23 @@ fn run_loop(
         if cookie.is_empty() || !cookie.contains("SESSDATA") {
             emit(
                 &events,
-                DanmuEvent::Status("Cookie中缺SESSDATA，请用扫码登录".to_string()),
+                DanmuEvent::AuthFailed {
+                    reason: "Cookie 中缺少 SESSDATA，请用扫码登录".to_string(),
+                },
             );
         } else if uid == 0 {
             emit(
                 &events,
-                DanmuEvent::Status("Cookie中缺DedeUserID，请重新扫码登录".to_string()),
+                DanmuEvent::AuthFailed {
+                    reason: "Cookie 中缺少 DedeUserID，请重新扫码登录".to_string(),
+                },
             );
         } else {
             emit(
                 &events,
-                DanmuEvent::Status("连接失败：请检查房间号或网络".to_string()),
+                DanmuEvent::GaveUp {
+                    reason: "连接失败：请检查房间号或网络".to_string(),
+                },
             );
         }
     }
@@ -224,10 +285,10 @@ fn connect_and_receive(
     cookie: &str,
     running: &Arc<AtomicBool>,
     events: &Sender<DanmuEvent>,
-) -> Result<(), String> {
+) -> Result<(), ConnectError> {
     let mut request = ws_url
         .into_client_request()
-        .map_err(|e| format!("请求构造失败: {}", e))?;
+        .map_err(|_| ConnectError::Network)?;
     {
         let headers = request.headers_mut();
         headers.insert(USER_AGENT, HeaderValue::from_static(api::UA_CHROME));
@@ -240,7 +301,7 @@ fn connect_and_receive(
     }
 
     let (socket, _response) = connect_with_config(request, None, 3)
-        .map_err(|e| format!("连接失败: {}", e))?;
+        .map_err(|_| ConnectError::Network)?;
 
     // 设置读超时，以便定期发送心跳并检查停止标志
     set_read_timeout(&socket, Duration::from_secs(1));
@@ -262,7 +323,7 @@ fn connect_and_receive(
         let mut guard = socket.lock().unwrap();
         guard
             .send(Message::Binary(auth_packet.into()))
-            .map_err(|e| format!("发送认证包失败: {}", e))?;
+            .map_err(|_| ConnectError::Network)?;
     }
 
     // 等待认证响应
@@ -279,25 +340,26 @@ fn connect_and_receive(
                 {
                     continue;
                 }
-                Err(e) => return Err(format!("认证错误: {}", e)),
+                Err(_) => return Err(ConnectError::Network),
             };
 
             let data = match message {
                 Message::Binary(data) => data.to_vec(),
                 Message::Text(text) => text.as_bytes().to_vec(),
-                Message::Close(_) => return Err("连接被关闭".to_string()),
+                Message::Close(_) => return Err(ConnectError::Network),
                 _ => continue,
             };
 
             for (op, body) in parse_packet(&data) {
                 if op == protocol::OP_AUTH_RESPONSE {
                     let resp: Value = serde_json::from_slice(&body)
-                        .map_err(|e| format!("认证响应解析失败: {}", e))?;
+                        .map_err(|_| ConnectError::Network)?;
                     if resp.get("code").and_then(Value::as_i64) == Some(0) {
                         authenticated = true;
                         break;
                     }
-                    return Err(format!("认证失败: {}", resp));
+                    // 认证响应非 0：明确的鉴权失败（例如 -101 未登录 / 登录失效）
+                    return Err(ConnectError::Auth(format!("认证失败: {}", resp)));
                 }
             }
 
@@ -308,10 +370,10 @@ fn connect_and_receive(
     }
 
     if !authenticated {
-        return Err("认证超时".to_string());
+        return Err(ConnectError::Network);
     }
 
-    emit(events, DanmuEvent::Status("已连接".to_string()));
+    emit(events, DanmuEvent::Connected);
 
     // 心跳：立即发一次，之后每 30 秒一次
     let mut next_heartbeat = Instant::now();
@@ -381,7 +443,7 @@ fn connect_and_receive(
     }
 
     if running.load(Ordering::SeqCst) {
-        emit(events, DanmuEvent::Status("连接已断开".to_string()));
+        emit(events, DanmuEvent::Disconnected);
     }
 
     Ok(())
