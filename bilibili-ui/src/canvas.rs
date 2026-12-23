@@ -71,16 +71,21 @@ impl Uniform {
 }
 
 /// 一块画布，内部是预乘 alpha 的 BGRA 像素。
+///
+/// 所有绘图接口接受的是**逻辑像素**坐标，`scale`（DPI / 96）负责换算到
+/// 物理像素；像素级接口 [`Canvas::blend`] 用物理像素坐标。
 #[derive(Clone)]
 pub struct Canvas {
     pub width: i32,
     pub height: i32,
     pixels: Vec<u8>,
     clip: Option<(i32, i32, i32, i32)>,
+    /// 逻辑像素 → 物理像素的缩放因子（1.0 = 96 DPI）。
+    scale: f32,
 }
 
 impl Canvas {
-    /// 新建一块全透明画布。
+    /// 新建一块全透明画布（`width` / `height` 是物理像素）。
     pub fn new(width: i32, height: i32) -> Self {
         let w = width.max(0) as usize;
         let h = height.max(0) as usize;
@@ -89,12 +94,35 @@ impl Canvas {
             height: height.max(0),
             pixels: vec![0u8; w * h * 4],
             clip: None,
+            scale: 1.0,
         }
     }
 
-    /// 设置裁剪区域（None 表示不裁剪）。
+    /// 设置 DPI 缩放因子（逻辑像素 → 物理像素）。
+    pub fn set_scale(&mut self, scale: f32) {
+        self.scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+    }
+
+    /// 当前 DPI 缩放因子。
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    fn px(&self, v: f32) -> i32 {
+        (v * self.scale).round() as i32
+    }
+
+    /// 设置裁剪区域（逻辑像素）。
     pub fn set_clip(&mut self, x: i32, y: i32, w: i32, h: i32) {
-        self.clip = Some((x, y, w, h));
+        let x0 = self.px(x as f32);
+        let y0 = self.px(y as f32);
+        let x1 = self.px((x + w) as f32);
+        let y1 = self.px((y + h) as f32);
+        self.clip = Some((x0, y0, (x1 - x0).max(0), (y1 - y0).max(0)));
     }
 
     /// 取消裁剪。
@@ -135,7 +163,7 @@ impl Canvas {
         }
     }
 
-    /// 把一个像素按覆盖率混合进来。
+    /// 把一个物理像素按覆盖率混合进来（物理像素坐标）。
     pub fn blend(&mut self, x: i32, y: i32, color: Color, coverage: f32) {
         if x < 0 || y < 0 || x >= self.width || y >= self.height || coverage <= 0.0 {
             return;
@@ -169,12 +197,16 @@ impl Canvas {
         dst[3] = (out_a.min(1.0) * 255.0).round() as u8;
     }
 
-    /// 填充一个矩形（整行直写，不走逐像素 `blend`）。
+    /// 填充一个矩形（逻辑像素；整行直写，不走逐像素 `blend`）。
     ///
     /// 窗口底色、列表底色这种整屏填充，一帧就是二十几万像素；逐像素走浮点
     /// 混合要花好几毫秒，所以整行用整数混合。
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: Color) {
-        let (x0, x1, y0, y1) = self.clip_rect(x, y, w, h);
+        let x0_px = self.px(x as f32);
+        let x1_px = self.px((x + w) as f32);
+        let y0_px = self.px(y as f32);
+        let y1_px = self.px((y + h) as f32);
+        let (x0, x1, y0, y1) = self.clip_rect(x0_px, y0_px, x1_px - x0_px, y1_px - y0_px);
         if x1 <= x0 || y1 <= y0 || color.a == 0 {
             return;
         }
@@ -234,6 +266,8 @@ impl Canvas {
         if color.a == 0 || w <= 0.0 || h <= 0.0 {
             return;
         }
+        let s = self.scale;
+        let (x, y, w, h, radius) = (x * s, y * s, w * s, h * s, radius * s);
         let r = radius.max(0.0).min(w / 2.0).min(h / 2.0);
         let cx = x + w / 2.0;
         let cy = y + h / 2.0;
@@ -286,7 +320,7 @@ impl Canvas {
         }
     }
 
-    /// 画一条抗锯齿直线。
+    /// 画一条抗锯齿直线（逻辑像素）。
     pub fn stroke_line(
         &mut self,
         x1: f32,
@@ -296,6 +330,8 @@ impl Canvas {
         width: f32,
         color: Color,
     ) {
+        let s = self.scale;
+        let (x1, y1, x2, y2, width) = (x1 * s, y1 * s, x2 * s, y2 * s, width * s);
         let dx = x2 - x1;
         let dy = y2 - y1;
         let length = (dx * dx + dy * dy).sqrt();
@@ -326,8 +362,10 @@ impl Canvas {
         }
     }
 
-    /// 填充一个圆（进度滑块把手）。
+    /// 填充一个圆（逻辑像素；进度滑块把手）。
     pub fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, color: Color) {
+        let s = self.scale;
+        let (cx, cy, radius) = (cx * s, cy * s, radius * s);
         let x0 = (cx - radius - 1.0).floor() as i32;
         let x1 = (cx + radius + 1.0).ceil() as i32;
         let y0 = (cy - radius - 1.0).floor() as i32;
@@ -344,7 +382,7 @@ impl Canvas {
         }
     }
 
-    /// 描边一个圆角矩形（解析式抗锯齿）。
+    /// 描边一个圆角矩形（逻辑像素，解析式抗锯齿）。
     pub fn stroke_round_rect(
         &mut self,
         x: f32,
@@ -358,6 +396,8 @@ impl Canvas {
         if color.a == 0 || w <= 0.0 || h <= 0.0 {
             return;
         }
+        let s = self.scale;
+        let (x, y, w, h, radius, width) = (x * s, y * s, w * s, h * s, radius * s, width * s);
         let r = radius.max(0.0).min(w / 2.0).min(h / 2.0);
         let cx = x + w / 2.0;
         let cy = y + h / 2.0;
@@ -428,6 +468,19 @@ mod tests {
         canvas.apply_opacity(0.5);
         assert_eq!(canvas.pixels()[3], 128);
         assert_eq!(canvas.pixels()[0], 100);
+    }
+
+    #[test]
+    fn scales_logical_coordinates() {
+        let mut canvas = Canvas::new(12, 12);
+        canvas.set_scale(2.0);
+        canvas.fill_rect(1, 1, 2, 2, Color::rgb(255, 0, 0));
+        // 逻辑 (1,1)-(3,3) → 物理 (2,2)-(6,6)
+        let alpha_at = |x: usize, y: usize| canvas.pixels()[(y * 12 + x) * 4 + 3];
+        assert_eq!(alpha_at(2, 2), 255);
+        assert_eq!(alpha_at(5, 5), 255);
+        assert_eq!(alpha_at(1, 1), 0);
+        assert_eq!(alpha_at(6, 6), 0);
     }
 
     #[test]

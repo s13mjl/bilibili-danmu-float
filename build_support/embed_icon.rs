@@ -31,8 +31,36 @@ use std::path::PathBuf;
 const RT_ICON: u16 = 3;
 /// 资源类型：图标组。
 const RT_GROUP_ICON: u16 = 14;
+/// 资源类型：应用清单（DPI 感知等）。
+const RT_MANIFEST: u16 = 24;
 /// 语言：英文（美国）。
 const LANG_EN_US: u16 = 0x0409;
+
+/// 应用清单：声明 PerMonitorV2 DPI 感知、asInvoker、支持 Windows 10/11。
+const MANIFEST_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="BilibiliDanmuFloat" version="1.0.0.0" processorArchitecture="*"/>
+  <description>Bilibili live danmu floating window</description>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>
+"#;
 
 fn main() {
     let ico_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -109,6 +137,9 @@ fn build_res(ico: &[u8]) -> Result<Vec<u8>, String> {
         group.extend_from_slice(&(1 + index as u16).to_le_bytes()); // 对应的 RT_ICON ID
     }
     push_res_entry(&mut res, RT_GROUP_ICON, 1, LANG_EN_US, &group);
+
+    // RT_MANIFEST：PerMonitorV2 DPI 感知 + asInvoker + supportedOS
+    push_res_entry(&mut res, RT_MANIFEST, 1, LANG_EN_US, MANIFEST_XML.as_bytes());
 
     Ok(res)
 }

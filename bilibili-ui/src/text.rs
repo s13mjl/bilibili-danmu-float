@@ -158,29 +158,26 @@ const MEASURE_CACHE_ENTRIES: usize = 4096;
 const GLYPH_CACHE_BUDGET: usize = 6 * 1024 * 1024;
 
 /// 文本渲染器：管理字体、GDI 画笔与暂存位图。
+///
+/// 对外接口（`measure` / `draw` / `wrap` 等）一律使用**逻辑像素**，
+/// `scale`（DPI / 96）把字体尺寸与绘制位置换算到物理像素。
 pub struct TextRenderer {
     scratch: DibSurface,
     fonts: HashMap<FontSpec, HFONT>,
     emoji_fonts: HashMap<FontSpec, HFONT>,
     scratch_size: (i32, i32),
-    /// 单字宽度缓存。
-    ///
-    /// 折行（[`TextRenderer::wrap`]）要按字符逐个累加宽度，如果每个字都去问
-    /// 一次 GDI，一条 20 字的弹幕就是 20 次 `GetTextExtentPoint32W`；200 条弹幕
-    /// 重新排版一次要几十毫秒（窗口一缩放就卡）。同一个字在同一字体下的宽度
-    /// 是固定的，缓存起来后只有没见过的字才会走 GDI。
-    char_widths: HashMap<FontSpec, HashMap<char, i32>>,
-    /// 字形覆盖率缓存：字体 -> 文字 -> 覆盖率位图。
+    /// 逻辑像素 → 物理像素的缩放因子（1.0 = 96 DPI）。
+    scale: f32,
+    /// 单字宽度缓存（逻辑像素，f32 以减少折行累计误差）。
+    char_widths: HashMap<FontSpec, HashMap<char, f32>>,
+    /// 字形覆盖率缓存：字体 -> 文字 -> 覆盖率位图（物理像素）。
     glyphs: HashMap<FontSpec, HashMap<String, GlyphRun>>,
-    /// 测量结果缓存：字体 -> 文字 -> 宽高。
-    ///
-    /// 改窗口宽度时要重排所有弹幕：每条都要量一次用户名宽度（一次 GDI 调用），
-    /// 200 条一起重排就是几毫秒。名字/文字在同字体下的尺寸不会变，缓存即可。
+    /// 测量结果缓存：字体 -> 文字 -> 逻辑宽高。
     measures: HashMap<FontSpec, HashMap<String, (i32, i32)>>,
 }
 
 impl TextRenderer {
-    /// 创建渲染器，`scratch_width/height` 是暂存位图尺寸。
+    /// 创建渲染器，`scratch_width/height` 是暂存位图尺寸（物理像素）。
     pub fn new(scratch_width: i32, scratch_height: i32) -> Option<TextRenderer> {
         let width = scratch_width.max(64) * SCALE;
         let height = scratch_height.max(64) * SCALE;
@@ -190,13 +187,40 @@ impl TextRenderer {
             fonts: HashMap::new(),
             emoji_fonts: HashMap::new(),
             scratch_size: (width, height),
+            scale: 1.0,
             char_widths: HashMap::new(),
             glyphs: HashMap::new(),
             measures: HashMap::new(),
         })
     }
 
-    /// 调整暂存位图尺寸。
+    /// 设置 DPI 缩放因子（逻辑像素 → 物理像素）。
+    ///
+    /// 字体按新 DPI 重新创建、缓存全部作废（缓存的字形位图是物理像素的）。
+    pub fn set_scale(&mut self, scale: f32) {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        if (scale - self.scale).abs() < 0.001 {
+            return;
+        }
+        self.scale = scale;
+        unsafe {
+            for (_, font) in self.fonts.drain() {
+                let _ = DeleteObject(HGDIOBJ(font.0));
+            }
+            for (_, font) in self.emoji_fonts.drain() {
+                let _ = DeleteObject(HGDIOBJ(font.0));
+            }
+        }
+        self.char_widths.clear();
+        self.glyphs.clear();
+        self.measures.clear();
+    }
+
+    /// 调整暂存位图尺寸（物理像素）。
     pub fn resize_scratch(&mut self, width: i32, height: i32) {
         let width = width.max(64) * SCALE;
         let height = height.max(64) * SCALE;
@@ -213,7 +237,7 @@ impl TextRenderer {
         if let Some(font) = self.fonts.get(spec) {
             return *font;
         }
-        let font = create_font(spec);
+        let font = create_font(spec, self.scale);
         self.fonts.insert(spec.clone(), font);
         font
     }
@@ -232,12 +256,12 @@ impl TextRenderer {
         if let Some(font) = self.emoji_fonts.get(&emoji_spec) {
             return *font;
         }
-        let font = create_font(&emoji_spec);
+        let font = create_font(&emoji_spec, self.scale);
         self.emoji_fonts.insert(emoji_spec, font);
         font
     }
 
-    /// 测量一段文字的像素尺寸（带缓存）。
+    /// 测量一段文字的尺寸（逻辑像素，带缓存）。
     pub fn measure(&mut self, text: &str, spec: &FontSpec) -> (i32, i32) {
         if let Some(size) = self.measures.get(spec).and_then(|map| map.get(text)) {
             return *size;
@@ -254,6 +278,15 @@ impl TextRenderer {
         size
     }
 
+    /// 逻辑像素向上取整换算。
+    fn phys_to_logical_ceil(&self, v: i32) -> i32 {
+        if v <= 0 {
+            0
+        } else {
+            ((v as f32) / self.scale).ceil() as i32
+        }
+    }
+
     fn measure_uncached(&mut self, text: &str, spec: &FontSpec) -> (i32, i32) {
         let mut width = 0i32;
         let mut height = 0i32;
@@ -267,9 +300,13 @@ impl TextRenderer {
             width += w;
             height = height.max(h);
         }
-        (width, height)
+        (
+            self.phys_to_logical_ceil(width),
+            self.phys_to_logical_ceil(height),
+        )
     }
 
+    /// 测量一段文字在 1 倍超采样下的物理像素尺寸。
     fn measure_run(&self, text: &str, font: HFONT) -> (i32, i32) {
         if text.is_empty() {
             return (0, 0);
@@ -284,7 +321,7 @@ impl TextRenderer {
             let ok = GetTextExtentPoint32W(self.scratch.dc, &wide, &mut size).as_bool();
             SelectObject(self.scratch.dc, old);
             if ok {
-                // 超采样尺寸折回 1 倍（向上取整，避免文字被截断）
+                // 超采样尺寸折回物理像素（向上取整，避免文字被截断）
                 (
                     (size.cx + SCALE - 1) / SCALE,
                     (size.cy + SCALE - 1) / SCALE,
@@ -295,12 +332,21 @@ impl TextRenderer {
         }
     }
 
-    /// 单个字符的宽度（带缓存，用于换行计算）。
-    pub fn char_width(&mut self, ch: char, spec: &FontSpec) -> i32 {
+    /// 单个字符的逻辑宽度（f32，带缓存，用于换行计算）。
+    fn char_width_f32(&mut self, ch: char, spec: &FontSpec) -> f32 {
         if let Some(cached) = self.char_widths.get(spec).and_then(|map| map.get(&ch)) {
             return *cached;
         }
-        let (width, _) = self.measure_uncached(&ch.to_string(), spec);
+        let mut width_phys = 0i32;
+        for (run, is_emoji) in split_emoji_runs(&ch.to_string()) {
+            let font = if is_emoji {
+                self.emoji_font(spec)
+            } else {
+                self.font(spec)
+            };
+            width_phys += self.measure_run(&run, font).0;
+        }
+        let width = width_phys as f32 / self.scale;
         self.char_widths
             .entry(spec.clone())
             .or_default()
@@ -308,22 +354,27 @@ impl TextRenderer {
         width
     }
 
-    /// 逐字宽度（用于换行计算）。
-    pub fn char_widths(&mut self, text: &str, spec: &FontSpec) -> Vec<f32> {
-        text.chars()
-            .map(|ch| self.char_width(ch, spec) as f32)
-            .collect()
+    /// 单个字符的宽度（逻辑像素，四舍五入）。
+    pub fn char_width(&mut self, ch: char, spec: &FontSpec) -> i32 {
+        self.char_width_f32(ch, spec).round() as i32
     }
 
-    /// 把一段文字绘制到画布上，`(x, y)` 是文字框左上角。
+    /// 逐字宽度（逻辑像素，用于换行计算）。
+    pub fn char_widths(&mut self, text: &str, spec: &FontSpec) -> Vec<f32> {
+        text.chars().map(|ch| self.char_width_f32(ch, spec)).collect()
+    }
+
+    /// 把一段文字绘制到画布上，`(x, y)` 是文字框左上角（逻辑像素）。
     pub fn draw(&mut self, canvas: &mut Canvas, x: i32, y: i32, text: &str, spec: &FontSpec, color: Color) {
         if text.is_empty() {
             return;
         }
 
-        let mut cursor_x = x;
+        let mut cursor_x = x as f32;
+        let py = (y as f32 * self.scale).round() as i32;
         for (run, is_emoji) in split_emoji_runs(text) {
-            let run_width = self.draw_run(canvas, cursor_x, y, &run, spec, is_emoji, color);
+            let px = (cursor_x * self.scale).round() as i32;
+            let run_width = self.draw_run(canvas, px, py, &run, spec, is_emoji, color);
             cursor_x += run_width;
         }
     }
@@ -356,7 +407,7 @@ impl TextRenderer {
         self.draw(canvas, right_x - width, y, text, spec, color);
     }
 
-    /// 画一段同字体的文字，返回它的宽度。
+    /// 画一段同字体的文字（`x` / `y` 是物理像素），返回它的逻辑宽度。
     ///
     /// 字形覆盖率会缓存：同一条弹幕的文字每帧都一样，却要重新走一遍
     /// GDI 光栅化 + 2 倍降采样（一条 20 字弹幕就要 0.5ms），窗口一拖动、
@@ -370,7 +421,7 @@ impl TextRenderer {
         spec: &FontSpec,
         is_emoji: bool,
         color: Color,
-    ) -> i32 {
+    ) -> f32 {
         let (font, cache_spec) = if is_emoji {
             (self.emoji_font(spec), self.emoji_spec(spec))
         } else {
@@ -379,8 +430,9 @@ impl TextRenderer {
 
         let (text_width, text_height) = self.measure_run(text, font);
         if text_width <= 0 || text_height <= 0 {
-            return 0;
+            return 0.0;
         }
+        let logical_width = text_width as f32 / self.scale;
 
         // 取缓存，没有就现场渲染一份
         if let Some(run) = self
@@ -389,15 +441,15 @@ impl TextRenderer {
             .and_then(|map| map.get(text))
         {
             run.blend(canvas, x, y, color);
-            return run.width;
+            return logical_width;
         }
 
         let Some(run) = self.render_run(text, font, text_width, text_height) else {
-            return text_width;
+            return logical_width;
         };
         run.blend(canvas, x, y, color);
         self.store_run(cache_spec, text, run);
-        text_width
+        logical_width
     }
 
     /// 把一段文字渲染成覆盖率位图（黑底白字，再按 SCALE 降采样）。
@@ -492,14 +544,14 @@ impl TextRenderer {
         (data, self.scratch.width, self.scratch.height)
     }
 
-    /// 按最大宽度折行（按字符宽度累计，超出就换行）。
+    /// 按最大宽度折行（逻辑像素，按字符宽度累计，超出就换行）。
     pub fn wrap(&mut self, text: &str, spec: &FontSpec, max_width: i32) -> Vec<String> {
         let mut lines: Vec<String> = Vec::new();
         let mut current = String::new();
         let mut current_width = 0f32;
 
         for ch in text.chars() {
-            let ch_width = self.char_width(ch, spec) as f32;
+            let ch_width = self.char_width_f32(ch, spec);
             if current_width + ch_width > max_width as f32 && !current.is_empty() {
                 lines.push(std::mem::take(&mut current));
                 current_width = 0.0;
@@ -527,7 +579,7 @@ fn bold_family_for(family: &str) -> String {
     }
 }
 
-fn create_font(spec: &FontSpec) -> HFONT {
+fn create_font(spec: &FontSpec, scale: f32) -> HFONT {
     // 粗体：GDI 里「Microsoft YaHei UI Bold」是**独立注册的族名**，
     // 直接给「Microsoft YaHei UI」+ FW_BOLD 会找不到真粗体，GDI 只好合成
     // 伪粗体（把字形横向涂抹一笔），字看起来歪歪扭扭还有重影。
@@ -541,7 +593,7 @@ fn create_font(spec: &FontSpec) -> HFONT {
     let family = to_wide(&family_name);
     unsafe {
         CreateFontW(
-            -spec.size * SCALE, // 字符高度（超采样后���倍绘制）
+            -((spec.size as f32 * scale).round().max(1.0) as i32) * SCALE, // 字符高度（物理像素 × 超采样倍数）
             0,
             0,
             0,
@@ -594,4 +646,32 @@ fn is_emoji_char(ch: char) -> bool {
         || (0x1F000..=0x1F2FF).contains(&cp)
         || (0xFE00..=0xFE0F).contains(&cp)
         || (0x1F1E6..=0x1F1FF).contains(&cp)
+}
+
+#[cfg(test)]
+mod scale_tests {
+    use super::*;
+
+    #[test]
+    fn measure_and_draw_follow_dpi_scale() {
+        let mut renderer = TextRenderer::new(400, 200).unwrap();
+        let spec = FontSpec::new(14, false, crate::theme::FONT_FAMILY);
+        let (w1, h1) = renderer.measure("测试文本Ag", &spec);
+        assert!(w1 > 0 && h1 > 0);
+
+        renderer.set_scale(2.0);
+        let (w2, h2) = renderer.measure("测试文本Ag", &spec);
+        // 对外都是逻辑像素：不同 DPI 下逻辑宽高应基本一致
+        assert!((w2 - w1).abs() <= 3, "逻辑宽度应保持一致: {} vs {}", w1, w2);
+        assert!((h2 - h1).abs() <= 2, "逻辑高度应保持一致: {} vs {}", h1, h2);
+
+        let mut canvas = Canvas::new(400, 200);
+        canvas.set_scale(2.0);
+        renderer.draw(&mut canvas, 10, 10, "测试", &spec, Color::rgb(255, 255, 255));
+        // 逻辑 (10,10) 起画 → 物理 (20,20) 起应有字形像素
+        let has_pixel = (20..60).any(|y| {
+            (20..100).any(|x| canvas.pixels()[(y * 400 + x) * 4 + 3] != 0)
+        });
+        assert!(has_pixel, "2x 缩放下应在物理 (20,20) 附近画出文字");
+    }
 }

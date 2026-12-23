@@ -1033,22 +1033,14 @@ fn ellipsize(text: &mut TextRenderer, s: &str, spec: &FontSpec, max_width: i32) 
     }
 }
 
-/// 窗口宽度。
+/// 窗口宽度（逻辑像素）。
 fn window_width(hwnd: HWND) -> i32 {
-    let mut rect = windows::Win32::Foundation::RECT::default();
-    unsafe {
-        let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rect);
-    }
-    rect.right - rect.left
+    bilibili_ui::window::window_logical_size(hwnd).0
 }
 
-/// 窗口高度。
+/// 窗口高度（逻辑像素）。
 fn window_height(hwnd: HWND) -> i32 {
-    let mut rect = windows::Win32::Foundation::RECT::default();
-    unsafe {
-        let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rect);
-    }
-    rect.bottom - rect.top
+    bilibili_ui::window::window_logical_size(hwnd).1
 }
 
 

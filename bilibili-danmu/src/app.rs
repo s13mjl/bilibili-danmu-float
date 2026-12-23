@@ -282,15 +282,7 @@ pub fn show_float_window(room_id: &str, title: &str, demo: bool) {
     }
 }
 
-/// 屏幕中心位置。
+/// 屏幕中心位置（逻辑尺寸 → 鼠标所在显示器工作区居中的物理坐标）。
 pub fn center_position(width: i32, height: i32) -> (i32, i32) {
-    unsafe {
-        use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, HORZRES, VERTRES};
-
-        let hdc = GetDC(None);
-        let screen_w = GetDeviceCaps(Some(hdc), HORZRES);
-        let screen_h = GetDeviceCaps(Some(hdc), VERTRES);
-        let _ = windows::Win32::Graphics::Gdi::ReleaseDC(None, hdc);
-        ((screen_w - width) / 2, (screen_h - height) / 2)
-    }
+    bilibili_ui::window::center_on_cursor_monitor(width, height)
 }

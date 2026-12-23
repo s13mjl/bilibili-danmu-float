@@ -16,8 +16,11 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetDC, ReleaseDC, SetBkColor, SetTextColor, HDC, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTONULL,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TRACKMOUSEEVENT, TME_LEAVE,
     VK_CONTROL,
@@ -34,7 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, ULW_ALPHA,
     IDYES, MB_ICONQUESTION, MB_YESNO, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP,
     WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETICON, WM_SIZE,
     WM_TIMER, WM_CREATE, WM_CHAR, WM_IME_CHAR, WM_MOUSEACTIVATE, MA_ACTIVATE, WNDCLASSEXW,
     HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
@@ -196,6 +199,146 @@ impl Default for WindowOptions {
     }
 }
 
+/// 逻辑像素 → 物理像素（四舍五入）。
+fn logical_to_px(logical: i32, scale: f32) -> i32 {
+    (logical as f32 * scale).round().max(1.0) as i32
+}
+
+/// 物理像素 → 逻辑像素（四舍五入，至少 1）。
+fn physical_to_logical(physical: i32, scale: f32) -> i32 {
+    if physical <= 0 {
+        return 0;
+    }
+    ((physical as f32) / scale).round().max(1.0) as i32
+}
+
+/// 系统 DPI 对应的缩放因子（96 DPI = 1.0）。
+fn system_scale() -> f32 {
+    let dpi = unsafe { GetDpiForSystem() };
+    if dpi == 0 {
+        1.0
+    } else {
+        dpi as f32 / 96.0
+    }
+}
+
+/// 某个窗口当前所在显示器的 DPI 缩放因子。
+fn window_scale(hwnd: HWND, fallback: f32) -> f32 {
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi == 0 {
+        fallback
+    } else {
+        dpi as f32 / 96.0
+    }
+}
+
+/// 某个显示器的 DPI 缩放因子。
+fn monitor_scale(monitor: windows::Win32::Graphics::Gdi::HMONITOR) -> f32 {
+    let mut dpi_x = 0u32;
+    let mut dpi_y = 0u32;
+    let ok = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }.is_ok();
+    if ok && dpi_x > 0 {
+        dpi_x as f32 / 96.0
+    } else {
+        system_scale()
+    }
+}
+
+/// 窗口的物理尺寸换算成逻辑尺寸。
+pub fn window_logical_size(hwnd: HWND) -> (i32, i32) {
+    let mut rect = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut rect);
+    }
+    let scale = with_state_by_hwnd(hwnd, |state| state.scale).unwrap_or_else(|| {
+        let s = window_scale(hwnd, system_scale());
+        if s > 0.0 { s } else { 1.0 }
+    });
+    (
+        physical_to_logical(rect.right - rect.left, scale),
+        physical_to_logical(rect.bottom - rect.top, scale),
+    )
+}
+
+/// 按句柄找到窗口状态并访问。
+fn with_state_by_hwnd<T>(hwnd: HWND, f: impl FnOnce(&mut WindowState) -> T) -> Option<T> {
+    REGISTRY.with(|registry| {
+        let mut guard = registry.borrow_mut();
+        let map = guard.as_mut()?;
+        for state in map.values_mut() {
+            if state.hwnd == hwnd {
+                return Some(f(state));
+            }
+        }
+        None
+    })
+}
+
+/// 把逻辑尺寸的窗口居中到鼠标所在显示器的工作区，返回物理屏幕坐标。
+pub fn center_on_cursor_monitor(width: i32, height: i32) -> (i32, i32) {
+    unsafe {
+        let mut cursor = POINT::default();
+        let _ = GetCursorPos(&mut cursor);
+        let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            let scale = monitor_scale(monitor);
+            let w = logical_to_px(width, scale);
+            let h = logical_to_px(height, scale);
+            let work = info.rcWork;
+            let work_w = work.right - work.left;
+            let work_h = work.bottom - work.top;
+            return (
+                work.left + ((work_w - w) / 2).max(0),
+                work.top + ((work_h - h) / 2).max(0),
+            );
+        }
+    }
+    // 兜底：主屏
+    unsafe {
+        let screen_w = windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+            windows::Win32::UI::WindowsAndMessaging::SM_CXSCREEN,
+        );
+        let screen_h = windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+            windows::Win32::UI::WindowsAndMessaging::SM_CYSCREEN,
+        );
+        ((screen_w - width) / 2, (screen_h - height) / 2)
+    }
+}
+
+/// 给定物理屏幕矩形，是否至少有一部分落在某个显示器的可见工作区内。
+pub fn rect_visible_on_any_monitor(x: i32, y: i32, width: i32, height: i32) -> bool {
+    unsafe {
+        let rect = RECT {
+            left: x,
+            top: y,
+            right: x + width,
+            bottom: y + height,
+        };
+        let monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONULL);
+        if monitor.0.is_null() {
+            return false;
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return false;
+        }
+        let work = info.rcWork;
+        // 标题栏（顶部 40 逻辑像素）至少要有一部分在工作区内，用户才抓得到窗口
+        let title_bottom = y + logical_to_px(40, monitor_scale(monitor));
+        rect.left < work.right
+            && rect.right > work.left
+            && rect.top < work.bottom
+            && title_bottom > work.top
+    }
+}
+
 /// 一个窗口的全部运行时状态。
 struct WindowState {
     hwnd: HWND,
@@ -205,6 +348,8 @@ struct WindowState {
     renderer: TextRenderer,
     surface: DibSurface,
     opacity: f32,
+    /// 逻辑像素 → 物理像素的缩放因子（DPI / 96）。
+    scale: f32,
     min_size: (i32, i32),
     dragging: Option<(i32, i32)>,
     resizing: Option<ResizeState>,
@@ -262,8 +407,14 @@ impl Window {
             key
         };
 
-        let surface = DibSurface::new(options.width, options.height)?;
-        let renderer = TextRenderer::new(options.width, options.height)?;
+        let initial_scale = system_scale();
+        let initial_w = logical_to_px(options.width, initial_scale);
+        let initial_h = logical_to_px(options.height, initial_scale);
+        let surface = DibSurface::new(initial_w, initial_h)?;
+        let mut renderer = TextRenderer::new(initial_w, initial_h)?;
+        renderer.set_scale(initial_scale);
+        let mut canvas = Canvas::new(initial_w, initial_h);
+        canvas.set_scale(initial_scale);
         REGISTRY.with(|registry| {
             let mut guard = registry.borrow_mut();
             guard.get_or_insert_with(HashMap::new).insert(
@@ -271,10 +422,11 @@ impl Window {
                 WindowState {
                     hwnd: HWND(std::ptr::null_mut()),
                     delegate: Some(delegate),
-                    canvas: Canvas::new(options.width, options.height),
+                    canvas,
                     renderer,
                     surface,
                     opacity: 1.0,
+                    scale: initial_scale,
                     min_size: (options.min_width, options.min_height),
                     dragging: None,
                     resizing: None,
@@ -303,8 +455,8 @@ impl Window {
                 style,
                 options.x,
                 options.y,
-                options.width,
-                options.height,
+                initial_w,
+                initial_h,
                 None,
                 None,
                 Some(HINSTANCE(GetModuleHandleW(None).ok()?.0)),
@@ -316,6 +468,18 @@ impl Window {
         // 窗口句柄一拿到就登记：后续的绘制 / 重绘请求都要按句柄找到本窗口的状态
         let _ = with_state(key, |state| state.hwnd = hwnd);
 
+        // 窗口创建后取它实际所在显示器的 DPI（PerMonitorV2 下可能与系统 DPI 不同）
+        let scale = window_scale(hwnd, initial_scale);
+        let phys_w = logical_to_px(options.width, scale);
+        let phys_h = logical_to_px(options.height, scale);
+        if (scale - initial_scale).abs() > 0.001 {
+            let _ = with_state(key, |state| {
+                state.scale = scale;
+                state.canvas.set_scale(scale);
+                state.renderer.set_scale(scale);
+            });
+        }
+
         if options.topmost {
             unsafe {
                 let _ = SetWindowPos(
@@ -323,9 +487,21 @@ impl Window {
                     Some(HWND_TOPMOST),
                     options.x,
                     options.y,
-                    options.width,
-                    options.height,
+                    phys_w,
+                    phys_h,
                     SWP_SHOWWINDOW,
+                );
+            }
+        } else if phys_w != initial_w || phys_h != initial_h {
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    options.x,
+                    options.y,
+                    phys_w,
+                    phys_h,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
         }
@@ -396,13 +572,9 @@ impl Window {
         redraw_window(self.hwnd, self.key);
     }
 
-    /// 客户区尺寸。
+    /// 客户区尺寸（逻辑像素）。
     pub fn client_size(&self) -> (i32, i32) {
-        let mut rect = RECT::default();
-        unsafe {
-            let _ = GetWindowRect(self.hwnd, &mut rect);
-        }
-        (rect.right - rect.left, rect.bottom - rect.top)
+        window_logical_size(self.hwnd)
     }
 
     /// 窗口位置。
@@ -518,6 +690,9 @@ fn redraw_window(hwnd: HWND, key: usize) {
     if width <= 0 || height <= 0 {
         return;
     }
+    let scale = state.scale;
+    let logical_width = physical_to_logical(width, scale);
+    let logical_height = physical_to_logical(height, scale);
 
     if state.canvas.width != width || state.canvas.height != height {
         state.canvas.resize(width, height);
@@ -526,9 +701,11 @@ fn redraw_window(hwnd: HWND, key: usize) {
             state.surface = surface;
         }
         if let Some(delegate) = state.delegate.as_mut() {
-            delegate.resized(width, height);
+            delegate.resized(logical_width, logical_height);
         }
     }
+    state.canvas.set_scale(scale);
+    state.renderer.set_scale(scale);
 
     // 委托正在回调里（被借出）时不能画：拿不到委托就会画出一张空画布，
     // 提交上去窗口就闪一下空白。这种情况交给随后排队的重绘处理。
@@ -548,8 +725,8 @@ fn redraw_window(hwnd: HWND, key: usize) {
             let mut ctx = PaintContext {
                 canvas,
                 text: renderer,
-                width,
-                height,
+                width: logical_width,
+                height: logical_height,
             };
             delegate.paint(&mut ctx);
         }
@@ -594,8 +771,19 @@ fn update_cursor_at_mouse(hwnd: HWND, key: usize) {
             return;
         }
         let _ = ScreenToClient(hwnd, &mut point);
-        update_cursor(hwnd, key, point.x, point.y);
+        // ScreenToClient 给的是物理像素，委托的界面坐标是逻辑像素
+        let (x, y) = client_to_logical(key, point.x, point.y);
+        update_cursor(hwnd, key, x, y);
     }
+}
+
+/// 客户区物理坐标 → 逻辑坐标。
+fn client_to_logical(key: usize, x: i32, y: i32) -> (i32, i32) {
+    let scale = with_state(key, |state| state.scale).unwrap_or(1.0);
+    (
+        (x as f32 / scale).floor() as i32,
+        (y as f32 / scale).floor() as i32,
+    )
 }
 
 /// 按鼠标所在的**客户区坐标**算出该显示什么光标，并设置。
@@ -655,8 +843,9 @@ fn direction_at(hwnd: HWND, key: usize, client_x: i32, client_y: i32) -> ResizeD
         return from_delegate;
     }
 
-    // 框架的边缘规则：四周 `resize_border` 像素
-    let border = with_state(key, |state| state.resize_border).unwrap_or(0);
+    // 框架的边缘规则：四周 `resize_border` 逻辑像素
+    let (border, scale) = with_state(key, |state| (state.resize_border, state.scale))
+        .unwrap_or((0, 1.0));
     if border <= 0 {
         return ResizeDirection::None;
     }
@@ -664,8 +853,8 @@ fn direction_at(hwnd: HWND, key: usize, client_x: i32, client_y: i32) -> ResizeD
     unsafe {
         let _ = GetWindowRect(hwnd, &mut rect);
     }
-    let width = rect.right - rect.left;
-    let height = rect.bottom - rect.top;
+    let width = physical_to_logical(rect.right - rect.left, scale);
+    let height = physical_to_logical(rect.bottom - rect.top, scale);
     let left = client_x;
     let top = client_y;
     // 窗口外的点当然不是缩放区（否则鼠标在别处时会算出个莫名其妙的角）
@@ -859,6 +1048,32 @@ unsafe extern "system" fn window_proc(
             paint_if_idle(hwnd, key);
             LRESULT(0)
         }
+        WM_DPICHANGED => {
+            // 窗口被拖到另一块不同缩放的显示器：系统给出新的 DPI 和建议矩形
+            let dpi = (wparam.0 & 0xffff) as u32;
+            if dpi > 0 && lparam.0 != 0 {
+                let scale = dpi as f32 / 96.0;
+                let suggested = &*(lparam.0 as *const RECT);
+                let _ = with_state(key, |state| {
+                    state.scale = scale;
+                    state.canvas.set_scale(scale);
+                    state.renderer.set_scale(scale);
+                });
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        suggested.left,
+                        suggested.top,
+                        suggested.right - suggested.left,
+                        suggested.bottom - suggested.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                redraw_window(hwnd, key);
+            }
+            LRESULT(0)
+        }
         WM_TRAY_NOTIFY => {
             let event = (lparam.0 & 0xffff) as u32;
             with_delegate(key, |delegate| delegate.tray_notify(event));
@@ -869,8 +1084,12 @@ unsafe extern "system" fn window_proc(
             // 否则键盘焦点在别的程序上，窗口收不到按键（输入框打不了字）。
             force_focus(hwnd);
 
-            let x = (lparam.0 & 0xffff) as i32;
-            let y = ((lparam.0 >> 16) & 0xffff) as i32;
+            // 客户区物理坐标 → 逻辑坐标（委托的界面坐标一律是逻辑像素）
+            let (x, y) = client_to_logical(
+                key,
+                (lparam.0 & 0xffff) as i32,
+                ((lparam.0 >> 16) & 0xffff) as i32,
+            );
 
             // 先捕获鼠标：否则拖动滑块 / 拖选文本时，鼠标一移出窗口就断了。
             let _ = SetCapture(hwnd);
@@ -911,8 +1130,11 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            let x = (lparam.0 & 0xffff) as i32;
-            let y = ((lparam.0 >> 16) & 0xffff) as i32;
+            let (x, y) = client_to_logical(
+                key,
+                (lparam.0 & 0xffff) as i32,
+                ((lparam.0 >> 16) & 0xffff) as i32,
+            );
 
             if let Some((off_x, off_y)) = drag_state(key) {
                 let mut cursor = POINT { x: 0, y: 0 };
@@ -932,12 +1154,17 @@ unsafe extern "system" fn window_proc(
                 let dx = cursor.x - state.start_x;
                 let dy = cursor.y - state.start_y;
                 let (min_w, min_h) = min_size(key);
+                // 最小尺寸是逻辑像素，缩放计算用的是屏幕物理像素
+                let scale = with_state(key, |s| s.scale).unwrap_or(1.0);
                 let (left, top, width, height) = resize_rect(
                     state.direction,
                     (state.left, state.top, state.width, state.height),
                     dx,
                     dy,
-                    (min_w, min_h),
+                    (
+                        logical_to_px(min_w, scale),
+                        logical_to_px(min_h, scale),
+                    ),
                 );
                 let _ = SetWindowPos(
                     hwnd,
@@ -961,8 +1188,11 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            let x = (lparam.0 & 0xffff) as i32;
-            let y = ((lparam.0 >> 16) & 0xffff) as i32;
+            let (x, y) = client_to_logical(
+                key,
+                (lparam.0 & 0xffff) as i32,
+                ((lparam.0 >> 16) & 0xffff) as i32,
+            );
             set_drag(key, None);
             set_resize(key, None);
             let _ = ReleaseCapture();
@@ -1043,8 +1273,10 @@ unsafe extern "system" fn window_proc(
         WM_NCHITTEST => {
             // 无边框窗口默认不能拖边缘改大小，这里手动返回缩放命中区，
             // 系统就会画出对应的缩放光标并接管拖动。
-            let border = with_state(key, |state| state.resize_border).unwrap_or(0);
-            LRESULT(resize_hit_test(hwnd, lparam, border) as isize)
+            let (border, scale) = with_state(key, |state| (state.resize_border, state.scale))
+                .unwrap_or((0, 1.0));
+            let border_px = (border as f32 * scale).round() as i32;
+            LRESULT(resize_hit_test(hwnd, lparam, border_px) as isize)
         }
         WM_SETCURSOR => {
             // **WM_SETCURSOR 的 lParam 里是「命中测试码」，不是鼠标坐标！**
@@ -1100,8 +1332,9 @@ unsafe extern "system" fn window_proc(
         WM_GETMINMAXINFO => {
             let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
             let (min_w, min_h) = min_size(key);
-            mmi.ptMinTrackSize.x = min_w;
-            mmi.ptMinTrackSize.y = min_h;
+            let scale = with_state(key, |state| state.scale).unwrap_or(1.0);
+            mmi.ptMinTrackSize.x = logical_to_px(min_w, scale);
+            mmi.ptMinTrackSize.y = logical_to_px(min_h, scale);
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -1271,6 +1504,34 @@ mod redraw_tests {
             let _ = TranslateMessage(&msg);
             let _ = DispatchMessageW(&msg);
         }
+    }
+
+    /// 逻辑尺寸按 DPI 换算成物理尺寸，逻辑尺寸本身保持不变。
+    #[test]
+    fn window_logical_size_survives_dpi_scaling() {
+        let w = Window::new(
+            Box::new(Counter),
+            WindowOptions {
+                title: "dpi".to_string(),
+                width: 400,
+                height: 600,
+                visible: false,
+                ..Default::default()
+            },
+        )
+        .expect("window");
+        assert_eq!(w.client_size(), (400, 600), "窗口逻辑尺寸应保持请求值");
+
+        let mut rect = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(w.hwnd, &mut rect);
+        }
+        let phys_w = rect.right - rect.left;
+        let phys_h = rect.bottom - rect.top;
+        let scale = window_scale(w.hwnd, 1.0);
+        assert_eq!(phys_w, logical_to_px(400, scale));
+        assert_eq!(phys_h, logical_to_px(600, scale));
+        w.destroy();
     }
 
     /// 两个窗口各请求一次重绘，都应该各画一帧（重绘标记不能全进程共用）。
