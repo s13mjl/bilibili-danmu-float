@@ -12,7 +12,8 @@ Windows 桌面上的 **哔哩哔哩直播间弹幕悬浮窗**：只显示弹幕�
 - **自由调整大小**：拖四边 / 四角 / 右下角手柄；**拖动**：按住标题栏
 - **系统托盘**：显示 / 隐藏 / 清空弹幕 / 退出；双击图标切换显示
 - **Edge 一键登录**：自动启动 Edge 打开 B 站登录页，扫码后通过 CDP 抓 cookie
-- **免重复登录**：登录成功后 cookie 存到 %LOCALAPPDATA%\bilibili-danmu\cookie.txt，
+- **免重复登录**：登录成功后 cookie 用 Windows DPAPI 加密存到
+  %LOCALAPPDATA%\bilibili-danmu\cookie.bin（旧版明文 cookie.txt 首次启动自动迁移），
   下次启动直接复用；Edge 已在运行时会自动改用独立的临时浏览器窗口，保证调试端口可用
 - **快捷键**：`Ctrl+W` 关闭到托盘、`Ctrl+M` 最小化、`Ctrl+L` 清空弹幕
 

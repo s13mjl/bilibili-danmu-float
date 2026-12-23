@@ -146,7 +146,7 @@ impl LoginDelegate {
 
         let cancel = self.cancel.clone();
         std::thread::spawn(move || {
-            let result = login_via_edge(9222, 180, &cancel, |msg| {
+            let result = login_via_edge(180, &cancel, |msg| {
                 let _ = tx.send(LoginMsg::Status(msg.to_string()));
             });
             match result {

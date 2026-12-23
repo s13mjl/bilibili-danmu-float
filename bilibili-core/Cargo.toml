@@ -14,3 +14,4 @@ flate2.workspace = true
 brotli.workspace = true
 ureq.workspace = true
 tungstenite.workspace = true
+windows.workspace = true

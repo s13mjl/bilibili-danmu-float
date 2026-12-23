@@ -219,6 +219,7 @@ pub fn cdp_get_cookies(port: u16) -> Result<Vec<Cookie>, String> {
     let cookies = cookies.ok_or("CDP 返回空 cookie")?;
 
     // 只保留 bilibili 相关域
+    let total = cookies.len();
     let keywords = ["bilibili.com", "bilibili.cn", "biligame.com"];
     let filtered: Vec<Cookie> = cookies
         .into_iter()
@@ -227,7 +228,7 @@ pub fn cdp_get_cookies(port: u16) -> Result<Vec<Cookie>, String> {
 
     log(&format!(
         "CDP 返回 {} 总 cookie, 过滤后 {} 个 bilibili cookie",
-        filtered.len(),
+        total,
         filtered.len()
     ));
     Ok(filtered)
@@ -346,7 +347,6 @@ fn find_bilibili_tab(port: u16) -> Option<String> {
 /// 第一次扫码之后，这个 profile 里就有 B 站登录态了，之后再点「Edge 一键登录」
 /// 就是**直接刷新 cookie**，不用重复扫码。
 pub fn login_via_edge<F>(
-    port: u16,
     timeout_sec: u64,
     cancel: &AtomicBool,
     mut on_status: F,
@@ -370,7 +370,6 @@ where
 
     login_with_profile(
         &edge_exe,
-        pick_free_port(port),
         &profile,
         30,
         timeout_sec,
@@ -421,15 +420,16 @@ fn process_is_edge(pid: u32) -> bool {
 }
 /// 记录本次启动的 Edge 进程号，供下次清理。
 fn save_edge_pid(pid: u32) {
-    let _ = std::fs::write(edge_pid_path(), pid.to_string());
+    let path = edge_pid_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, pid.to_string());
 }
 
-/// Edge pid 文件路径（exe 同目录）。
+/// Edge pid 文件路径（应用数据目录，不依赖 exe 目录是否可写）。
 fn edge_pid_path() -> std::path::PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("edge_login.pid")))
-        .unwrap_or_else(|| std::path::PathBuf::from("edge_login.pid"))
+    crate::log::data_dir().join("edge_login.pid")
 }
 
 /// 杀掉一棵进程树（只杀我们启动的，不动用户自己的 Edge）。
@@ -440,17 +440,37 @@ fn kill_process_tree(pid: u32) {
         .stderr(Stdio::null())
         .status();
 }
-/// 选一个空闲的调试端口。
-fn pick_free_port(preferred: u16) -> u16 {
-    if is_port_free(preferred) {
-        return preferred;
-    }
-    for alt in [9223u16, 9224, 9225, 9226] {
-        if is_port_free(alt) {
-            return alt;
+/// 读取 Edge 写出的 `DevToolsActivePort` 文件拿到实际调试端口。
+///
+/// 启动时传 `--remote-debugging-port=0` 让 Edge 自己挑一个空闲端口，
+/// 避免固定端口冲突，也避免调试端口可被预测。
+fn wait_for_devtools_port(
+    active_port_file: &std::path::Path,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Option<u16> {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if cancel.load(Ordering::SeqCst) {
+            log("等待 CDP 端口已取消");
+            return None;
         }
+        if let Ok(content) = std::fs::read_to_string(active_port_file) {
+            if let Some(port) = content
+                .lines()
+                .next()
+                .and_then(|line| line.trim().parse::<u16>().ok())
+            {
+                if port > 0 {
+                    log(&format!("Edge 调试端口: {}", port));
+                    return Some(port);
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
-    preferred
+    log("等待 DevToolsActivePort 超时");
+    None
 }
 
 /// 登录用的独立 Edge profile 目录。
@@ -467,7 +487,6 @@ fn dedicated_profile_dir() -> Result<std::path::PathBuf, String> {
 /// 用指定的 profile 跑一遍完整的登录流程。
 fn login_with_profile<F>(
     edge_exe: &std::path::Path,
-    port: u16,
     profile_dir: &std::path::Path,
     cdp_timeout: u64,
     timeout_sec: u64,
@@ -482,16 +501,19 @@ where
         on_status(msg);
     }
 
-    status(
-        &format!("启动 Edge (debug port={})", port),
-        on_status,
-    );
+    status("启动 Edge 登录窗口...", on_status);
+
+    // 清掉上次残留的端口记录，免得读到旧端口
+    let active_port_file = profile_dir.join("DevToolsActivePort");
+    let _ = std::fs::remove_file(&active_port_file);
 
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
 
     let child = Command::new(edge_exe)
-        .arg(format!("--remote-debugging-port={}", port))
+        // 让 Edge 自己挑空闲端口（0 = 随机），实际端口写在 DevToolsActivePort 里
+        .arg("--remote-debugging-port=0")
+        .arg("--remote-debugging-address=127.0.0.1")
         .arg(format!("--user-data-dir={}", profile_dir.display()))
         .arg("--remote-allow-origins=*")
         .arg("--no-first-run")
@@ -513,6 +535,19 @@ where
         // 注意：不能因为 spawn 出来的进程退出就判定失败 —— Edge 版本升级时会
         // 自己 relaunch（老进程退出、新进程接管），调试端口照样能用。
         // 所以这里直接以「调试端口能不能连上」为准。
+        let port = match wait_for_devtools_port(
+            &active_port_file,
+            Duration::from_secs(cdp_timeout),
+            cancel,
+        ) {
+            Some(port) => port,
+            None => {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err("已取消登录".to_string());
+                }
+                return Err("无法连接 Edge 调试端口（可能有上次的 Edge 窗口没关干净）".to_string());
+            }
+        };
         log(&format!("等待 CDP 端口 {} (最长 {}s)", port, cdp_timeout));
         if !wait_for_cdp_cancellable(port, Duration::from_secs(cdp_timeout), Some(cancel)) {
             if cancel.load(Ordering::SeqCst) {
