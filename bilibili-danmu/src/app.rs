@@ -4,9 +4,8 @@ use crate::float_window::FloatDelegate;
 use crate::login_dialog::LoginDelegate;
 use crate::manual_cookie::ManualCookieDelegate;
 use crate::room_dialog::RoomDelegate;
-use bilibili_core::danmu_client::{DanmuClient, DanmuEvent};
+use bilibili_core::danmu_client::DanmuClient;
 use bilibili_ui::window::{run_message_loop, Window};
-use std::sync::mpsc::Receiver;
 
 /// 全局应用状态。
 pub struct AppState {
@@ -22,8 +21,6 @@ pub struct AppState {
     pub room_input: Option<Window>,
     /// 弹幕客户端。
     pub client: Option<DanmuClient>,
-    /// 弹幕事件通道。
-    pub events: Option<Receiver<DanmuEvent>>,
 }
 
 impl Default for AppState {
@@ -35,7 +32,6 @@ impl Default for AppState {
             manual_cookie: None,
             room_input: None,
             client: None,
-            events: None,
         }
     }
 }
@@ -212,7 +208,12 @@ pub fn show_float_window(room_id: &str, title: &str, demo: bool) {
     client.start();
 
     let window = Window::new(
-        Box::new(FloatDelegate::new(room_id.to_string(), title.to_string(), demo)),
+        Box::new(FloatDelegate::new(
+            room_id.to_string(),
+            title.to_string(),
+            demo,
+            rx,
+        )),
         bilibili_ui::window::WindowOptions {
             title: format!("哔哩哔哩弹幕悬浮窗 - {}", title),
             width: 400,
@@ -230,15 +231,28 @@ pub fn show_float_window(room_id: &str, title: &str, demo: bool) {
         },
     );
 
-    if let Some(window) = window {
-        with_app(|app| {
-            if let Some(room_input) = app.room_input.take() {
+    match window {
+        Some(window) => {
+            // 先换上新窗口 / 新连接，再把旧的收尾（借用区外销毁）
+            let (old_float, old_client, old_room) = with_app(|app| {
+                let old_float = app.float.replace(window);
+                let old_client = app.client.replace(client);
+                let old_room = app.room_input.take();
+                (old_float, old_client, old_room)
+            });
+            if let Some(old) = old_float {
+                old.destroy();
+            }
+            if let Some(mut old_client) = old_client {
+                old_client.stop();
+            }
+            if let Some(room_input) = old_room {
                 room_input.destroy();
             }
-            app.client = Some(client);
-            app.events = Some(rx);
-            app.float = Some(window);
-        });
+        }
+        None => {
+            client.stop();
+        }
     }
 }
 

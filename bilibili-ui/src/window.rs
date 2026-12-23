@@ -10,7 +10,7 @@ use crate::canvas::Canvas;
 use crate::text::{DibSurface, TextRenderer};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -217,6 +217,8 @@ struct WindowState {
     /// 一帧要几毫秒，拖动时每 50ms 被弹幕刷新撞上一次，窗口就只能一跳一跳地
     /// 追鼠标。移动窗口期间的内容一个字都没变，先记个标记，松手后统一补一帧。
     redraw_deferred: bool,
+    /// 本窗口是否有尚未处理的重绘请求（每个窗口各管各的）。
+    redraw_pending: bool,
 }
 
 thread_local! {
@@ -240,7 +242,6 @@ static NEXT_KEY: Mutex<usize> = Mutex::new(1);
 /// 房间输入框、再销毁登录框，销毁登录框会把整个应用带走（表现为登录成功后
 /// 什么都没发生）。
 static LIVE_WINDOWS: AtomicUsize = AtomicUsize::new(0);
-static NEEDS_REDRAW: AtomicBool = AtomicBool::new(false);
 
 /// 自绘分层窗口的句柄。
 #[derive(Clone, Copy)]
@@ -280,6 +281,7 @@ impl Window {
                     pending_surrogate: None,
                     resize_border: options.resize_border,
                     redraw_deferred: false,
+                    redraw_pending: false,
                 },
             );
         });
@@ -311,6 +313,9 @@ impl Window {
         }
         .ok()?;
 
+        // 窗口句柄一拿到就登记：后续的绘制 / 重绘请求都要按句柄找到本窗口的状态
+        let _ = with_state(key, |state| state.hwnd = hwnd);
+
         if options.topmost {
             unsafe {
                 let _ = SetWindowPos(
@@ -341,7 +346,6 @@ impl Window {
             update_cursor_at_mouse(hwnd, key);
         }
 
-        let _ = with_state(key, |state| state.hwnd = hwnd);
         // 兜底再设一次窗口标题（任务栏 / Alt+Tab 显示的就是它）
         unsafe {
             let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(
@@ -763,15 +767,30 @@ pub const WM_APP_REDRAW: u32 = WM_APP + 1;
 pub const WM_TRAY_NOTIFY: u32 = WM_APP + 2;
 
 /// 请求重绘（可从任意线程调用）。
+///
+/// 重绘标记记在各自窗口的状态里，互不干扰。
 pub fn request_redraw(hwnd: HWND) {
-    NEEDS_REDRAW.store(true, Ordering::SeqCst);
-    unsafe {
-        let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-            Some(hwnd),
-            WM_APP_REDRAW,
-            WPARAM(0),
-            LPARAM(0),
-        );
+    let found = REGISTRY.with(|registry| {
+        let mut guard = registry.borrow_mut();
+        if let Some(map) = guard.as_mut() {
+            for state in map.values_mut() {
+                if state.hwnd == hwnd {
+                    state.redraw_pending = true;
+                    return true;
+                }
+            }
+        }
+        false
+    });
+    if found {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                Some(hwnd),
+                WM_APP_REDRAW,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
     }
 }
 
@@ -829,7 +848,9 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_APP_REDRAW => {
-            if NEEDS_REDRAW.swap(false, Ordering::SeqCst) {
+            let pending = with_state(key, |state| std::mem::take(&mut state.redraw_pending))
+                .unwrap_or(false);
+            if pending {
                 paint_if_idle(hwnd, key);
             }
             LRESULT(0)
@@ -1221,6 +1242,74 @@ fn resize_rect(
         }
     }
     (left, top, width, height)
+}
+
+#[cfg(test)]
+mod redraw_tests {
+    use super::*;
+    use std::cell::Cell;
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, MSG, PM_REMOVE, TranslateMessage};
+
+    thread_local! {
+        static PAINTS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    struct Counter;
+
+    impl Delegate for Counter {
+        fn paint(&mut self, _ctx: &mut PaintContext) {
+            PAINTS.with(|c| c.set(c.get() + 1));
+        }
+    }
+
+    unsafe fn pump() {
+        loop {
+            let mut msg = MSG::default();
+            if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                break;
+            }
+            let _ = TranslateMessage(&msg);
+            let _ = DispatchMessageW(&msg);
+        }
+    }
+
+    /// 两个窗口各请求一次重绘，都应该各画一帧（重绘标记不能全进程共用）。
+    #[test]
+    fn redraw_flags_are_per_window() {
+        let a = Window::new(
+            Box::new(Counter),
+            WindowOptions {
+                title: "a".to_string(),
+                visible: false,
+                ..Default::default()
+            },
+        )
+        .expect("window a");
+        let b = Window::new(
+            Box::new(Counter),
+            WindowOptions {
+                title: "b".to_string(),
+                visible: false,
+                ..Default::default()
+            },
+        )
+        .expect("window b");
+
+        PAINTS.with(|c| c.set(0));
+        request_redraw(a.hwnd);
+        request_redraw(b.hwnd);
+        unsafe {
+            pump();
+        }
+        assert_eq!(
+            PAINTS.with(|c| c.get()),
+            2,
+            "两个窗口各自请求重绘，都应该各画一帧"
+        );
+
+        a.destroy();
+        b.destroy();
+    }
 }
 
 #[cfg(test)]

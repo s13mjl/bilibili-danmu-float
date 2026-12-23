@@ -17,6 +17,11 @@ use bilibili_ui::window::{
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDBLCLK, WM_RBUTTONUP};
 
+#[cfg(test)]
+fn test_events() -> std::sync::mpsc::Receiver<DanmuEvent> {
+    std::sync::mpsc::channel().1
+}
+
 /// 托盘菜单命令。
 const CMD_SHOW: u32 = 1001;
 const CMD_HIDE: u32 = 1002;
@@ -89,10 +94,17 @@ pub struct FloatDelegate {
     scrollbar_grab: i32,
     /// 是否已经提示过重新登录。
     login_prompted: bool,
+    /// 本窗口专属的弹幕事件通道（每个悬浮窗只消费自己房间的事件）。
+    events: std::sync::mpsc::Receiver<DanmuEvent>,
 }
 
 impl FloatDelegate {
-    pub fn new(_room_id: String, room_title: String, demo: bool) -> Self {
+    pub fn new(
+        _room_id: String,
+        room_title: String,
+        demo: bool,
+        events: std::sync::mpsc::Receiver<DanmuEvent>,
+    ) -> Self {
         let mut delegate = FloatDelegate {
             room_title,
             items: Vec::new(),
@@ -116,6 +128,7 @@ impl FloatDelegate {
             dragging_scrollbar: false,
             scrollbar_grab: 0,
             login_prompted: false,
+            events,
         };
 
         if demo {
@@ -363,19 +376,9 @@ impl FloatDelegate {
         }
     }
 
-    /// 从弹幕通道取事件。
-    ///
-    /// 先在借用区里把事件取出来，离开 `with_app` 之后再处理：处理过程中
-    /// 可能弹登录框（`show_login` 会再次访问全局状态），在借用区里重入
-    /// `RefCell::borrow_mut` 会直接 panic。
+    /// 从本窗口的弹幕通道取事件。
     fn pump_events(&mut self) {
-        let events: Vec<DanmuEvent> = app::with_app(|state| {
-            state
-                .events
-                .as_ref()
-                .map(|rx| rx.try_iter().collect())
-                .unwrap_or_default()
-        });
+        let events: Vec<DanmuEvent> = self.events.try_iter().collect();
         if events.is_empty() {
             return;
         }
@@ -635,9 +638,11 @@ impl Delegate for FloatDelegate {
             CMD_HIDE => self.hide_to_tray(),
             CMD_CLEAR => self.clear_danmu(),
             CMD_QUIT => {
-                app::with_app(|state| {
-                    state.client = None;
-                });
+                // 取出来在借用区外停掉，避免在全局状态借用期间 join 线程
+                let client = app::with_app(|state| state.client.take());
+                if let Some(mut client) = client {
+                    client.stop();
+                }
                 if let Some(hwnd) = self.hwnd {
                     unsafe {
                         let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
@@ -1057,7 +1062,7 @@ mod slider_tests {
     /// 只有明确的鉴权失败才需要重新登录；网络重试 / 放弃连接都不能清 cookie。
     #[test]
     fn only_auth_failure_requires_relogin() {
-        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false);
+        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
 
         assert!(!delegate.handle_event(DanmuEvent::Status("正在登录".to_string())));
         assert!(!delegate.handle_event(DanmuEvent::Retrying {
@@ -1091,9 +1096,6 @@ mod slider_tests {
     #[test]
     fn pump_events_handles_retrying_without_panicking() {
         let (tx, rx) = std::sync::mpsc::channel();
-        app::with_app(|state| {
-            state.events = Some(rx);
-        });
         tx.send(DanmuEvent::Retrying {
             kind: RetryKind::FetchInfo,
             attempt: 1,
@@ -1108,20 +1110,19 @@ mod slider_tests {
         })
         .unwrap();
 
-        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false);
+        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false, rx);
         delegate.pump_events();
 
         assert_eq!(delegate.status, "获取失败，5秒后重试 (1/3)");
         assert_eq!(delegate.items.len(), 1);
         assert!(!delegate.login_prompted);
-        app::with_app(|state| state.events = None);
     }
 
     /// 渲染一次，再模拟「按下 -> 移动」，看透明度有没有跟着变。
     /// 缩放区：四个角 + 几条边，右边的滚动条那一条不算。
     #[test]
     fn resize_zones_cover_corners_and_edges() {
-        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false);
+        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
         let mut canvas = Canvas::new(400, 600);
         let mut renderer = TextRenderer::new(400, 600).unwrap();
         {
@@ -1215,6 +1216,7 @@ mod slider_tests {
             "1".to_string(),
             "【主舞台】PGL新加坡Major 这是一段很长的直播间标题".to_string(),
             false,
+            test_events(),
         );
         delegate.status = "已连接".to_string();
 
@@ -1261,6 +1263,7 @@ mod slider_tests {
                 "1".to_string(),
                 "【主舞台】PGL新加坡Major".to_string(),
                 false,
+                test_events(),
             );
             delegate.status = "已连接".to_string();
             for i in 0..12 {
@@ -1335,7 +1338,7 @@ mod slider_tests {
     /// 滚动条手柄可以拖着滚动弹幕列表。
     #[test]
     fn scrollbar_can_be_dragged() {
-        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false);
+        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
         let mut canvas = Canvas::new(400, 600);
         let mut renderer = TextRenderer::new(400, 600).unwrap();
         {
@@ -1405,7 +1408,7 @@ mod slider_tests {
         };
 
         let window = Window::new(
-            Box::new(FloatDelegate::new("1".to_string(), "测试".to_string(), false)),
+            Box::new(FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events())),
             bilibili_ui::window::WindowOptions {
                 title: "probe".to_string(),
                 width: 400,
@@ -1475,7 +1478,7 @@ mod slider_tests {
 
     #[test]
     fn slider_drag_changes_opacity() {
-        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false);
+        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
         let mut canvas = Canvas::new(400, 600);
         let mut renderer = TextRenderer::new(400, 600).unwrap();
         {
@@ -1524,7 +1527,7 @@ mod paint_bench {
     #[test]
     #[ignore]
     fn paint_cost() {
-        let mut delegate = FloatDelegate::new("1".to_string(), "【主舞台】PGL新加坡Major".to_string(), false);
+        let mut delegate = FloatDelegate::new("1".to_string(), "【主舞台】PGL新加坡Major".to_string(), false, test_events());
         delegate.status = "已连接".to_string();
         for i in 0..200 {
             delegate.push_danmu(
@@ -1601,6 +1604,7 @@ mod resize_bench {
                 "1".to_string(),
                 "【主舞台】PGL新加坡Major".to_string(),
                 false,
+                test_events(),
             );
             for i in 0..200 {
                 delegate.push_danmu(

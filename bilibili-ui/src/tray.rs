@@ -81,6 +81,12 @@ impl TrayIcon {
     }
 }
 
+impl Drop for TrayIcon {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
 fn set_wide(target: &mut [u16], text: &str) {
     let encoded: Vec<u16> = text.encode_utf16().collect();
     for (i, slot) in target.iter_mut().enumerate() {
