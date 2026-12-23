@@ -154,7 +154,20 @@ impl FloatDelegate {
 
     fn redraw(&self) {
         if let Some(hwnd) = self.hwnd {
-            request_redraw(hwnd);
+            if self.is_visible_on_screen() {
+                request_redraw(hwnd);
+            }
+        }
+    }
+
+    /// 窗口当前是否真的显示在屏幕上（隐藏到托盘 / 最小化都算不可见）。
+    fn is_visible_on_screen(&self) -> bool {
+        match self.hwnd {
+            Some(hwnd) => unsafe {
+                windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool()
+                    && !windows::Win32::UI::WindowsAndMessaging::IsIconic(hwnd).as_bool()
+            },
+            None => false,
         }
     }
 
@@ -361,6 +374,8 @@ impl FloatDelegate {
     /// 关闭到托盘。
     fn hide_to_tray(&self) {
         if let Some(hwnd) = self.hwnd {
+            // 隐藏后停掉定时器：事件留在通道里，恢复显示时再统一消费补一帧
+            bilibili_ui::window::stop_timer(hwnd, 1);
             unsafe {
                 let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
                     hwnd,
@@ -373,6 +388,21 @@ impl FloatDelegate {
                 "哔哩哔哩弹幕悬浮窗",
                 "程序已最小化到系统托盘，双击图标可恢复显示",
             );
+        }
+    }
+
+    /// 从托盘恢复显示：重新起定时器，消费积压的事件并补画一帧。
+    fn show_from_tray(&mut self) {
+        if let Some(hwnd) = self.hwnd {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::SW_SHOW,
+                );
+            }
+            bilibili_ui::window::start_timer(hwnd, 1, 50);
+            self.pump_events();
+            self.redraw();
         }
     }
 
@@ -625,16 +655,7 @@ impl Delegate for FloatDelegate {
 
     fn command(&mut self, id: u32, _code: u32) {
         match id {
-            CMD_SHOW => {
-                if let Some(hwnd) = self.hwnd {
-                    unsafe {
-                        let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                            hwnd,
-                            windows::Win32::UI::WindowsAndMessaging::SW_SHOW,
-                        );
-                    }
-                }
-            }
+            CMD_SHOW => self.show_from_tray(),
             CMD_HIDE => self.hide_to_tray(),
             CMD_CLEAR => self.clear_danmu(),
             CMD_QUIT => {
@@ -663,13 +684,8 @@ impl Delegate for FloatDelegate {
                 .unwrap_or(false);
             if visible {
                 self.hide_to_tray();
-            } else if let Some(hwnd) = self.hwnd {
-                unsafe {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                        hwnd,
-                        windows::Win32::UI::WindowsAndMessaging::SW_SHOW,
-                    );
-                }
+            } else {
+                self.show_from_tray();
             }
         } else if event == WM_RBUTTONUP as u32 {
             self.show_tray_menu();
@@ -1108,6 +1124,63 @@ mod slider_tests {
         assert_eq!(delegate.status, "获取失败，5秒后重试 (1/3)");
         assert_eq!(delegate.items.len(), 1);
         assert!(!delegate.login_prompted);
+    }
+
+    /// 隐藏 / 最小化时弹幕照收，但不能向窗口请求重绘。
+    #[test]
+    fn hidden_window_keeps_receiving_but_does_not_redraw() {
+        use bilibili_ui::window::{Window, WindowOptions};
+        use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, MSG, PM_REMOVE};
+
+        let window = Window::new(
+            Box::new(FloatDelegate::new(
+                "1".to_string(),
+                "测试".to_string(),
+                false,
+                test_events(),
+            )),
+            WindowOptions {
+                title: "probe".to_string(),
+                width: 400,
+                height: 600,
+                x: 0,
+                y: 0,
+                topmost: false,
+                taskbar: false,
+                visible: false,
+                min_width: 250,
+                min_height: 300,
+                resize_border: 0,
+            },
+        )
+        .expect("window");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut delegate =
+            FloatDelegate::new("1".to_string(), "测试".to_string(), false, rx);
+        delegate.hwnd = Some(window.hwnd);
+        tx.send(DanmuEvent::Danmu {
+            username: "u".to_string(),
+            text: "hi".to_string(),
+            color: "#ffffff".to_string(),
+        })
+        .unwrap();
+        delegate.pump_events();
+        assert_eq!(delegate.items.len(), 1, "隐藏时弹幕仍应写入列表");
+
+        let posted = unsafe {
+            let mut msg = MSG::default();
+            PeekMessageW(
+                &mut msg,
+                Some(window.hwnd),
+                bilibili_ui::window::WM_APP_REDRAW,
+                bilibili_ui::window::WM_APP_REDRAW,
+                PM_REMOVE,
+            )
+            .as_bool()
+        };
+        assert!(!posted, "隐藏 / 最小化时不应请求重绘");
+        window.destroy();
     }
 
     /// 渲染一次，再模拟「按下 -> 移动」，看透明度有没有跟着变。
