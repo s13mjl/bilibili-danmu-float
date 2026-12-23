@@ -8,8 +8,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, PostMessageW, SetForegroundWindow,
-    TrackPopupMenu, HICON, HMENU, MF_SEPARATOR, MF_STRING, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
-    WM_COMMAND, WM_NULL,
+    TrackPopupMenu, HICON, HMENU, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
+    TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_COMMAND, WM_NULL,
 };
 
 /// 托盘图标。
@@ -111,6 +111,19 @@ impl ContextMenu {
         let wide = crate::window::to_wide(text);
         unsafe {
             let _ = AppendMenuW(self.menu, MF_STRING, id as usize, PCWSTR(wide.as_ptr()));
+        }
+    }
+
+    /// 添加一个可勾选的菜单项。
+    pub fn add_check_item(&self, id: u32, text: &str, checked: bool) {
+        let wide = crate::window::to_wide(text);
+        let flags = if checked {
+            MF_STRING | MF_CHECKED
+        } else {
+            MF_STRING | MF_UNCHECKED
+        };
+        unsafe {
+            let _ = AppendMenuW(self.menu, flags, id as usize, PCWSTR(wide.as_ptr()));
         }
     }
 

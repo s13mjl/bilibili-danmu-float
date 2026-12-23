@@ -7,6 +7,7 @@
 use crate::app;
 use crate::login_dialog::hit;
 use bilibili_core::danmu_client::{DanmuEvent, RetryKind};
+use bilibili_core::protocol::LiveEvent;
 use bilibili_ui::canvas::Color;
 use bilibili_ui::text::{FontSpec, TextRenderer};
 use bilibili_ui::theme;
@@ -27,6 +28,7 @@ const CMD_SHOW: u32 = 1001;
 const CMD_HIDE: u32 = 1002;
 const CMD_CLEAR: u32 = 1003;
 const CMD_QUIT: u32 = 1004;
+const CMD_RICH: u32 = 1005;
 
 /// 最大保留弹幕条数。
 const MAX_ITEMS: usize = 200;
@@ -96,6 +98,8 @@ pub struct FloatDelegate {
     login_prompted: bool,
     /// 本窗口专属的弹幕事件通道（每个悬浮窗只消费自己房间的事件）。
     events: std::sync::mpsc::Receiver<DanmuEvent>,
+    /// 是否在列表里显示礼物 / 醒目留言 / 上舰 / 进场（默认只显示弹幕）。
+    show_rich: bool,
 }
 
 impl FloatDelegate {
@@ -129,6 +133,7 @@ impl FloatDelegate {
             scrollbar_grab: 0,
             login_prompted: false,
             events,
+            show_rich: false,
         };
 
         if demo {
@@ -366,6 +371,7 @@ impl FloatDelegate {
         menu.add_item(CMD_HIDE, "隐藏");
         menu.add_separator();
         menu.add_item(CMD_CLEAR, "清空弹幕");
+        menu.add_check_item(CMD_RICH, "显示礼物 / 醒目留言", self.show_rich);
         menu.add_separator();
         menu.add_item(CMD_QUIT, "退出");
         menu.show(hwnd);
@@ -463,16 +469,69 @@ impl FloatDelegate {
                 self.status = reason;
                 false
             }
-            DanmuEvent::Danmu {
+            DanmuEvent::Live(event) => {
+                self.handle_live_event(event);
+                false
+            }
+        }
+    }
+
+    /// 处理一条直播事件：弹幕总是显示，礼物 / SC 等按开关决定。
+    fn handle_live_event(&mut self, event: LiveEvent) {
+        match event {
+            LiveEvent::Danmu {
                 username,
                 text,
                 color,
             } => {
                 let color = Color::from_hex(&color).unwrap_or(theme::BLUE);
                 self.push_danmu(username, text, color);
-                false
             }
+            other if self.show_rich => {
+                if let Some((username, text, color)) = format_rich_event(&other) {
+                    let color = Color::from_hex(color).unwrap_or(theme::BLUE);
+                    self.push_danmu(username, text, color);
+                }
+            }
+            _ => {}
         }
+    }
+}
+
+/// 把礼物 / SC / 上舰 / 进场事件格式化成一条列表项。
+fn format_rich_event(event: &LiveEvent) -> Option<(String, String, &'static str)> {
+    match event {
+        LiveEvent::Gift {
+            username,
+            gift_name,
+            num,
+        } => Some((
+            username.clone(),
+            format!("投喂 {} ×{}", gift_name, num),
+            "#f59e0b",
+        )),
+        LiveEvent::SuperChat {
+            username,
+            text,
+            price,
+        } => Some((
+            username.clone(),
+            format!("醒目留言 ¥{}：{}", price, text),
+            "#ef4444",
+        )),
+        LiveEvent::Guard {
+            username,
+            guard_name,
+            num,
+        } => Some((
+            username.clone(),
+            format!("开通 {} ×{}", guard_name, num),
+            "#a855f7",
+        )),
+        LiveEvent::Enter { username } => {
+            Some((username.clone(), "进入直播间".to_string(), "#22c55e"))
+        }
+        LiveEvent::Danmu { .. } => None,
     }
 }
 
@@ -658,6 +717,10 @@ impl Delegate for FloatDelegate {
             CMD_SHOW => self.show_from_tray(),
             CMD_HIDE => self.hide_to_tray(),
             CMD_CLEAR => self.clear_danmu(),
+            CMD_RICH => {
+                self.show_rich = !self.show_rich;
+                self.redraw();
+            }
             CMD_QUIT => {
                 // 取出来在借用区外停掉，避免在全局状态借用期间 join 线程
                 let client = app::with_app(|state| state.client.take());
@@ -1111,11 +1174,11 @@ mod slider_tests {
             wait_secs: 5,
         })
         .unwrap();
-        tx.send(DanmuEvent::Danmu {
+        tx.send(DanmuEvent::Live(LiveEvent::Danmu {
             username: "u".to_string(),
             text: "hi".to_string(),
             color: "#ffffff".to_string(),
-        })
+        }))
         .unwrap();
 
         let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false, rx);
@@ -1124,6 +1187,33 @@ mod slider_tests {
         assert_eq!(delegate.status, "获取失败，5秒后重试 (1/3)");
         assert_eq!(delegate.items.len(), 1);
         assert!(!delegate.login_prompted);
+    }
+
+    /// 礼物等富事件默认不显示，打开开关后才进入列表。
+    #[test]
+    fn rich_events_hidden_by_default_and_shown_when_enabled() {
+        let mut delegate = FloatDelegate::new("1".to_string(), "测试".to_string(), false, test_events());
+        delegate.handle_live_event(LiveEvent::Gift {
+            username: "土豪".to_string(),
+            gift_name: "辣条".to_string(),
+            num: 2,
+        });
+        assert!(delegate.items.is_empty(), "默认只显示弹幕");
+
+        delegate.show_rich = true;
+        delegate.handle_live_event(LiveEvent::Gift {
+            username: "土豪".to_string(),
+            gift_name: "辣条".to_string(),
+            num: 2,
+        });
+        delegate.handle_live_event(LiveEvent::SuperChat {
+            username: "老板".to_string(),
+            text: "加油".to_string(),
+            price: 30,
+        });
+        assert_eq!(delegate.items.len(), 2);
+        assert!(delegate.items[0].text.contains("醒目留言"));
+        assert!(delegate.items[1].text.contains("辣条"));
     }
 
     /// 隐藏 / 最小化时弹幕照收，但不能向窗口请求重绘。
@@ -1159,11 +1249,11 @@ mod slider_tests {
         let mut delegate =
             FloatDelegate::new("1".to_string(), "测试".to_string(), false, rx);
         delegate.hwnd = Some(window.hwnd);
-        tx.send(DanmuEvent::Danmu {
+        tx.send(DanmuEvent::Live(LiveEvent::Danmu {
             username: "u".to_string(),
             text: "hi".to_string(),
             color: "#ffffff".to_string(),
-        })
+        }))
         .unwrap();
         delegate.pump_events();
         assert_eq!(delegate.items.len(), 1, "隐藏时弹幕仍应写入列表");

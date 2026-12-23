@@ -3,7 +3,7 @@
 //! 获取弹幕服务器 → 连接 → 认证 → 心跳 → 接收弹幕，失败最多重连 3 次。
 
 use crate::api;
-use crate::protocol::{self, make_packet, parse_danmu_message, parse_packet};
+use crate::protocol::{self, make_packet, parse_message, parse_packet, LiveEvent};
 use crate::room::parse_uid_from_cookie;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,12 +48,8 @@ pub enum DanmuEvent {
     AuthFailed { reason: String },
     /// 重试次数用尽，放弃连接。
     GaveUp { reason: String },
-    /// 收到一条弹幕。
-    Danmu {
-        username: String,
-        text: String,
-        color: String,
-    },
+    /// 收到一条直播事件（弹幕 / 礼物 / SC / 上舰 / 进场）。
+    Live(LiveEvent),
 }
 
 /// 单次连接失败的原因。
@@ -389,38 +385,8 @@ fn connect_and_receive(
         drop(guard);
 
         match read_result {
-            Ok(Message::Binary(data)) => {
-                for (op, body) in parse_packet(&data) {
-                    if op == protocol::OP_SERVER_MESSAGE {
-                        if let Some(danmu) = parse_danmu_message(&body) {
-                            emit(
-                                events,
-                                DanmuEvent::Danmu {
-                                    username: danmu.username,
-                                    text: danmu.text,
-                                    color: danmu.color,
-                                },
-                            );
-                        }
-                    }
-                }
-            }
-            Ok(Message::Text(text)) => {
-                for (op, body) in parse_packet(text.as_bytes()) {
-                    if op == protocol::OP_SERVER_MESSAGE {
-                        if let Some(danmu) = parse_danmu_message(&body) {
-                            emit(
-                                events,
-                                DanmuEvent::Danmu {
-                                    username: danmu.username,
-                                    text: danmu.text,
-                                    color: danmu.color,
-                                },
-                            );
-                        }
-                    }
-                }
-            }
+            Ok(Message::Binary(data)) => handle_server_payload(events, &data),
+            Ok(Message::Text(text)) => handle_server_payload(events, text.as_bytes()),
             Ok(Message::Close(_)) => break,
             Ok(_) => {}
             Err(tungstenite::Error::Io(ref e))
@@ -447,6 +413,17 @@ fn connect_and_receive(
     }
 
     Ok(())
+}
+
+/// 解析一帧服务端消息并转成事件发给界面。
+fn handle_server_payload(events: &Sender<DanmuEvent>, data: &[u8]) {
+    for (op, body) in parse_packet(data) {
+        if op == protocol::OP_SERVER_MESSAGE {
+            if let Some(event) = parse_message(&body) {
+                emit(events, DanmuEvent::Live(event));
+            }
+        }
+    }
 }
 
 /// 设置底层 socket 的读超时。
